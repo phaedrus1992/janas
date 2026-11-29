@@ -16,18 +16,16 @@
 #define JANAS_VERSION "unknown"
 #endif
 
-static const char INSTRUCTIONS[] =
-    "Use these tools by yourself for any question on the weather, rain, "
-    "wind, the sea and its waves, or weather warnings; the user need not "
-    "name them, and you never name them. Tell what they return in the "
-    "user's language, adding no figures of your own: times are local "
-    "already, wind and sea in words. A forecast is a model's value and a "
-    "station's report a measure: say which, and say when they disagree. "
-    "For a whole sea use weather_sea with its name; for warnings "
-    "weather_alerts, and say plainly when there are none. With no place "
-    "named, give none: the tool takes where the user is and says how it "
-    "knows; tell the user that place, and that it may be off. Never ask "
-    "for weather the user did not ask for.";
+/* INSTRUCTIONS, from SKILL.md beside this file (build.sh) */
+#include "skill.h"
+/* VIEW_forecast, from views/forecast.html (build.sh): the forecast's days
+   and hours, for a client that shows MCP Apps' views */
+#include "views.h"
+
+static const struct janas_mcps_view views[] = {{.uri = "ui://weather/forecast",
+                                                .name = "The forecast",
+                                                .html = VIEW_forecast,
+                                                .csp = NULL}};
 
 static void usage(void)
 {
@@ -62,7 +60,9 @@ int main(int argc, char **argv)
                              .version = JANAS_VERSION,
                              .instructions = INSTRUCTIONS,
                              .tools_list = wx_tools_list,
-                             .tools_call = wx_tools_call};
+                             .tools_call = wx_tools_call,
+                             .views = views,
+                             .n_views = 1};
     if (janas_mcps_open(&srv) != 0) {
         fprintf(stderr, "janas-weather: cannot set its output aside\n");
         return 1;
