@@ -16,14 +16,16 @@
 #define JANAS_VERSION "unknown"
 #endif
 
-static const char INSTRUCTIONS[] =
-    "Use these tools by yourself when the user asks about earthquakes: was "
-    "there one, where, how strong, the latest near a place or where the "
-    "user is, the strongest in the world; never name them. For one of an "
-    "earlier answer, pass its id (in brackets there). Tell the "
-    "magnitude, the place and the time as the answer gives them; the first "
-    "estimates change in the first hours, and in an emergency the civil "
-    "protection's word counts, not yours.";
+/* INSTRUCTIONS, from SKILL.md beside this file (build.sh) */
+#include "skill.h"
+/* VIEW_map, from views/map.html (build.sh): the earthquakes on a map, for
+   a client that shows MCP Apps' views */
+#include "views.h"
+
+static const struct janas_mcps_view views[] = {{.uri = "ui://quakes/map",
+                                                .name = "Earthquakes on a map",
+                                                .html = VIEW_map,
+                                                .csp = NULL}};
 
 static void usage(void)
 {
@@ -49,7 +51,9 @@ int main(int argc, char **argv)
                              .version = JANAS_VERSION,
                              .instructions = INSTRUCTIONS,
                              .tools_list = qk_tools_list,
-                             .tools_call = qk_tools_call};
+                             .tools_call = qk_tools_call,
+                             .views = views,
+                             .n_views = 1};
     if (janas_mcps_open(&srv) != 0) {
         fprintf(stderr, "janas-quakes: cannot set its output aside\n");
         return 1;
