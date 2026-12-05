@@ -17,15 +17,17 @@
 #define JANAS_VERSION "unknown"
 #endif
 
-static const char INSTRUCTIONS[] =
-    "Use these tools by yourself when the user asks how to get somewhere, "
-    "how far or how long, by car, bike, on foot or by public transport, "
-    "where a place or an address is, or what is near (fuel, a pharmacy, a "
-    "cash machine...); never name them. Give places with their town. With "
-    "no start named, give none: the tool takes where the user is; tell the "
-    "user which place, and that it may be off. Times by road are without "
-    "traffic; public transport is from the timetables. Never ask the other "
-    "services for anything the user did not ask for.";
+/* INSTRUCTIONS, from SKILL.md beside this file (build.sh) */
+#include "skill.h"
+/* VIEW_map, from views/map.html (build.sh): routes, journeys and places on
+   a map, for a client that shows MCP Apps' views */
+#include "views.h"
+
+static const struct janas_mcps_view views[] = {
+    {.uri = "ui://maps/map",
+     .name = "Roads and places on a map",
+     .html = VIEW_map,
+     .csp = NULL}};
 
 static void usage(void)
 {
@@ -62,7 +64,9 @@ int main(int argc, char **argv)
                              .version = JANAS_VERSION,
                              .instructions = INSTRUCTIONS,
                              .tools_list = mp_tools_list,
-                             .tools_call = mp_tools_call};
+                             .tools_call = mp_tools_call,
+                             .views = views,
+                             .n_views = 1};
     if (janas_mcps_open(&srv) != 0) {
         fprintf(stderr, "janas-maps: cannot set its output aside\n");
         return 1;
