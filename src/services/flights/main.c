@@ -24,18 +24,16 @@
 #define JANAS_VERSION "unknown"
 #endif
 
-static const char INSTRUCTIONS[] =
-    "Use these tools by yourself for questions on flights, aircraft, "
-    "airports, departures and arrivals, or what is flying somewhere; the "
-    "user need not name them, and you never name them. Schedules (times, "
-    "gates, delays) come from AviationStack when the server has a key, "
-    "positions from the community's ADS-B receivers. Tell what they "
-    "return in the user's language, adding no figures or times of your "
-    "own; never state a route marked as probably wrong. For an area - a "
-    "sea, around a place - use flights_over or flights_nearby, and never "
-    "call flight_status or flights_between for each aircraft of a list: "
-    "their quota is small. Never ask for flights the user did not ask "
-    "for.";
+/* INSTRUCTIONS, from SKILL.md beside this file (build.sh) */
+#include "skill.h"
+/* VIEW_map, from views/map.html (build.sh): the aircraft on a map, for a
+   client that shows MCP Apps' views */
+#include "views.h"
+
+static const struct janas_mcps_view views[] = {{.uri = "ui://flights/map",
+                                                .name = "Aircraft on a map",
+                                                .html = VIEW_map,
+                                                .csp = NULL}};
 
 static void usage(void)
 {
@@ -88,7 +86,9 @@ int main(int argc, char **argv)
                              .version = JANAS_VERSION,
                              .instructions = INSTRUCTIONS,
                              .tools_list = fl_tools_list,
-                             .tools_call = fl_tools_call};
+                             .tools_call = fl_tools_call,
+                             .views = views,
+                             .n_views = 1};
     if (janas_mcps_open(&srv) != 0) {
         fprintf(stderr, "janas-flights: cannot set its output aside\n");
         return 1;
