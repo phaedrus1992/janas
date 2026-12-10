@@ -19,7 +19,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef environ /* MinGW's stdlib.h: a macro for _environ (issue #40) */
 extern char **environ;
+#endif
 
 /* This process's environment with env laid over it: a KEY=VALUE of env
    replaces the variable of the same name. */
@@ -93,7 +95,7 @@ int janas_proc_start(struct janas_proc *p, const char *const argv[],
     posix_spawnattr_setsigmask(&at, &none);
     posix_spawnattr_setsigdefault(&at, &dflt);
     short f = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
-    if (flags & JANAS_PROC_DETACHED)
+    if (flags & (JANAS_PROC_DETACHED | JANAS_PROC_OUTLIVE))
         f |= POSIX_SPAWN_SETSID; /* a session, and so a group, of its own */
     else if (flags & JANAS_PROC_GROUP) {
         posix_spawnattr_setpgroup(&at, 0);
@@ -109,7 +111,10 @@ int janas_proc_start(struct janas_proc *p, const char *const argv[],
     }
     p->id = pid;
     p->pid = (unsigned long)pid;
-    p->job = flags & (JANAS_PROC_GROUP | JANAS_PROC_DETACHED) ? 1 : 0;
+    p->job =
+        flags & (JANAS_PROC_GROUP | JANAS_PROC_DETACHED | JANAS_PROC_OUTLIVE)
+            ? 1
+            : 0;
     rc = 0;
 out:
     if (have_fa)
@@ -131,6 +136,20 @@ int janas_proc_wait(struct janas_proc *p, int timeout_ms, int *code)
         return -1;
     pid_t pid = (pid_t)p->id;
     int st = 0;
+    if (p->adopted) /* not a child: there is no status to wait for, only
+                       whether it is still there */
+        for (int waited = 0;; waited += 10) {
+            if (kill(pid, 0) != 0 && errno == ESRCH) {
+                if (code)
+                    *code = -1;
+                memset(p, 0, sizeof(*p));
+                return 1;
+            }
+            if (timeout_ms >= 0 && waited >= timeout_ms)
+                return 0;
+            struct timespec t = {0, 10 * 1000 * 1000};
+            nanosleep(&t, NULL);
+        }
     for (int waited = 0;; waited += 10) {
         pid_t r = waitpid(pid, &st, timeout_ms < 0 ? 0 : WNOHANG);
         if (r < 0 && errno == EINTR)
@@ -150,6 +169,18 @@ int janas_proc_wait(struct janas_proc *p, int timeout_ms, int *code)
     }
 }
 
+int janas_proc_adopt(struct janas_proc *p, unsigned long pid, int group)
+{
+    memset(p, 0, sizeof(*p));
+    if (!pid || (kill((pid_t)pid, 0) != 0 && errno == ESRCH))
+        return -1;
+    p->id = (intptr_t)pid;
+    p->pid = pid;
+    p->job = group; /* its group's leader: killed with its group */
+    p->adopted = 1;
+    return 0;
+}
+
 void janas_proc_kill(struct janas_proc *p, int hard)
 {
     if (p->id <= 0)
@@ -167,6 +198,24 @@ int janas_pipe(int fd[2])
 int janas_null_fd(int for_writing)
 {
     return open("/dev/null", (for_writing ? O_WRONLY : O_RDONLY) | O_CLOEXEC);
+}
+
+int janas_open_url(const char *url)
+{
+#ifdef __APPLE__
+    const char *argv[] = {"open", url, NULL};
+#else
+    const char *argv[] = {"xdg-open", url, NULL};
+#endif
+    int nul = janas_null_fd(1);
+    struct janas_proc p;
+    char err[128];
+    int started = janas_proc_start(&p, argv, NULL, NULL, -1, nul, nul, 0, err,
+                                   sizeof err) == 0;
+    if (nul >= 0)
+        close(nul);
+    int code = -1;
+    return started && janas_proc_wait(&p, -1, &code) == 1 && code == 0 ? 0 : -1;
 }
 
 #endif /* !_WIN32 */

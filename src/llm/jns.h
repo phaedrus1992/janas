@@ -30,8 +30,11 @@
  * JANAS_JNS_ALIGN: reading only the first level_bytes[0] of the slot gives
  * two bits per weight of the down matrix, level_bytes[1] four, the whole slot
  * the six of Q6_K, bit for bit. A machine short of memory reads the prefix it
- * can afford, out of the same file. Version 2 files are read as if their
- * three levels were all the whole slot.
+ * can afford, out of the same file. The down matrix by neuron
+ * (JANAS_Q6_K_PN, tools/jns_neurons.c), its rows the neurons, keeps the same
+ * three planes and levels, a float per output channel before its base
+ * plane (counted in its bytes). Version 2 files are read as if their three
+ * levels were all the whole slot.
  *
  * Sizes are stored, never derived from products of fields read from the
  * file; the reader checks every offset and length against the file size with
@@ -46,6 +49,8 @@
 #define JANAS_JNS_MAGIC "JANASLLM"
 #define JANAS_JNS_VERSION 3
 #define JANAS_JNS_ALIGN 4096
+/* LookAtMyQuant's blobs (lamq.h): JANAS_LAMQ, _TABLE (+1), _PLE (+2) */
+#define JANAS_JNS_LAMQ 220
 #define JANAS_JNS_MAX_LAYERS 1024
 #define JANAS_JNS_MAX_EXPERTS 4096
 #define JANAS_JNS_MAX_TENSORS 65536
@@ -178,6 +183,11 @@ int janas_jns_meta_ints(const struct janas_jns *j, const char *key,
 /* An array of bytes: bool, u8 or i8 (sliding_window_pattern). */
 int janas_jns_meta_bytes(const struct janas_jns *j, const char *key,
                          uint64_t *count, const uint8_t **data);
+/* Element i of an array of integers of any of GGUF's widths, as a u64 (a
+   signed one cast), and the array's length: 0, or -1 if the key is no such
+   array or i is past its end (qwen4exp's n-gram hashes, 64 bits). */
+int janas_jns_meta_uint_at(const struct janas_jns *j, const char *key,
+                           uint64_t i, uint64_t *out, uint64_t *count);
 
 /* The tensor of the resident region with this name, or NULL. */
 const struct janas_jns_tensor *janas_jns_tensor(const struct janas_jns *j,
@@ -188,6 +198,27 @@ static inline uint64_t janas_jns_expert_offset(const struct janas_jns *j,
                                                uint32_t l, uint32_t e)
 {
     return j->expert_offset[(size_t)l * j->h.n_expert + e];
+}
+
+/*
+ * The bytes of expert e of layer l that a level reads and a cache holds:
+ * the layer's level_bytes, or, in a layer of LookAtMyQuant's (its gate a
+ * JANAS_JNS_LAMQ blob, lamq.h), the expert's own - its experts differ in
+ * format, so in size, and lie back to back, each a whole number of pages:
+ * its checksum's high 32 bits are its pages of JANAS_JNS_ALIGN (0: the
+ * slot), its low 32 bits the CRC-32 of those bytes. Its down blob starts
+ * after its gate's, on the next 256-byte boundary.
+ */
+static inline uint64_t janas_jns_expert_bytes(const struct janas_jns *j,
+                                              uint32_t l, uint32_t e, int level)
+{
+    const struct janas_jns_layer *ly = &j->layers[l];
+    if (ly->m[JANAS_JNS_GATE].type == JANAS_JNS_LAMQ) {
+        uint64_t pages = j->expert_sum[(size_t)l * j->h.n_expert + e] >> 32;
+        if (pages)
+            return pages * JANAS_JNS_ALIGN;
+    }
+    return ly->level_bytes[level - 1];
 }
 
 #endif
