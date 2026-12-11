@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "pool.h"
+#include "aligned.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -50,8 +51,9 @@ struct done_flag {
  * the run for the slowest thread. Reading it: a high idle share means the
  * work does not divide by the threads; the time between runs, which is the
  * caller working alone, is not here - it is the difference between the wall
- * of the whole pass and the sum of this column. Off it costs one test of a
- * static variable per run.
+ * of the whole pass and the sum of this column - but in gap_s, by the sites
+ * of the runs before and after it. Off it costs one test of a static
+ * variable per run.
  */
 struct site {
     janas_pool_fn fn;
@@ -62,6 +64,19 @@ struct site {
 
 static struct site sites[32];
 static int n_sites;
+/* the caller alone between two runs of a pool, by the sites of the run
+   before and the run after: where in a pass the time between runs goes.
+   Per pool (struct janas_pool trace_gap): the caller of the experts' reads
+   waits for work between its runs, which is not work; the report gives the
+   pool that ran most, the one the passes are made of */
+struct trace_gaps {
+    double s[32][32];
+    unsigned long long n[32][32], runs;
+};
+static unsigned trace_epoch = 1; /* janas_pool_trace_reset: a new count */
+static struct janas_pool *traced[8];
+static int n_traced;
+static pthread_mutex_t traced_lock = PTHREAD_MUTEX_INITIALIZER;
 /* read by every worker, so atomic: they all decide the same thing, but a
    plain int written by twenty threads is still a race */
 static atomic_int trace = -1;
@@ -92,17 +107,24 @@ struct janas_pool {
     janas_pool_fn fn;
     void *arg;
 
-    /* every janas_pool_run publishes a new ticket: its number times 256
-       plus its count of active threads, in one atomic value so that a
-       worker never pairs one run with another run's count */
+    /* every janas_pool_run publishes a new ticket: its number times 2^24
+       plus the threads it runs - active in bits 0-7, the gap [lo, hi) left
+       out in bits 8-15 and 16-23 (janas_pool_set_active_skip) - in one
+       atomic value so that a worker never pairs one run with another run's
+       threads */
     atomic_ullong ticket;
     unsigned long long runs; /* written by the caller only */
     struct done_flag *done;  /* done[i].run: the last run thread i finished */
     atomic_int sleepers;     /* threads waiting on a condition variable */
     double work_prev;        /* the trace: sum of done[].work, last run */
+    double trace_end;        /* ... when the last run ended, its site */
+    int trace_site;
+    unsigned trace_epoch;
+    struct trace_gaps *trace_gap; /* allocated by the first traced run */
     atomic_bool stop;
-    atomic_int spin; /* pause iterations before a worker sleeps */
-    int active;      /* threads that take part in the next runs */
+    atomic_int spin;      /* pause iterations before a worker sleeps */
+    int active;           /* threads that take part in the next runs */
+    int skip_lo, skip_hi; /* ... but for these, [lo, hi) (none if equal) */
 
     pthread_mutex_t lock;
     /*
@@ -115,8 +137,28 @@ struct janas_pool {
      * were not wanted: 6.72 us a run instead of 1.82, measured 21 Sep 2026.
      */
     pthread_cond_t wake, wake_idle;
-    int last_active; /* to notice that the count has grown */
+    unsigned last_set; /* active, lo and hi as in the ticket: to notice
+                          that threads are wanted back */
 };
+
+/* A ticket's threads: thread tid's number in the run (-1: not in it), and
+   how many there are. The gap's threads are left out and those after it
+   numbered on from it, so that fn always sees 0 .. n - 1. */
+static inline int ticket_tid(unsigned long long t, int tid)
+{
+    int active = (int)(t & 255), lo = (int)(t >> 8 & 255),
+        hi = (int)(t >> 16 & 255);
+    if (tid >= active || (tid >= lo && tid < hi))
+        return -1;
+    return tid >= hi && hi > lo ? tid - (hi - lo) : tid;
+}
+
+static inline int ticket_n(unsigned long long t)
+{
+    int active = (int)(t & 255), lo = (int)(t >> 8 & 255),
+        hi = (int)(t >> 16 & 255);
+    return hi > lo ? active - (hi - lo) : active;
+}
 
 struct worker_arg {
     struct janas_pool *p;
@@ -140,7 +182,7 @@ static void *worker(void *v)
            sharing its core. Before the first run there is no such thing as
            left out - seen is zero - and a thread that took it for one would
            sleep where nothing wakes it. */
-        int idle = seen != 0 && wa.tid >= (int)(seen & 255);
+        int idle = seen != 0 && ticket_tid(seen, wa.tid) < 0;
         while ((t = atomic_load_explicit(&p->ticket, memory_order_acquire)) ==
                    seen &&
                !atomic_load(&p->stop)) {
@@ -161,13 +203,13 @@ static void *worker(void *v)
         if (atomic_load(&p->stop))
             return NULL;
         seen = t;
-        int active = (int)(t & 255);
-        if (wa.tid < active) {
+        int lt = ticket_tid(t, wa.tid);
+        if (lt >= 0) {
             double w0 = tracing() ? now() : 0;
-            p->fn(p->arg, wa.tid, active);
+            p->fn(p->arg, lt, ticket_n(t));
             if (tracing())
                 p->done[wa.tid].work += now() - w0;
-            atomic_store_explicit(&p->done[wa.tid].run, t >> 8,
+            atomic_store_explicit(&p->done[wa.tid].run, t >> 24,
                                   memory_order_release);
         }
     }
@@ -185,10 +227,8 @@ struct janas_pool *janas_pool_create(int n_threads, const int *cpus)
     atomic_init(&p->ticket, 0);
     atomic_init(&p->spin, SPIN_ITERATIONS);
     p->threads = calloc((size_t)n_threads, sizeof(pthread_t));
-    if (posix_memalign((void **)&p->done, LINE,
-                       (size_t)n_threads * sizeof(*p->done)) != 0)
-        p->done = NULL;
-    else
+    p->done = janas_aligned_alloc(LINE, (size_t)n_threads * sizeof(*p->done));
+    if (p->done)
         memset(p->done, 0, (size_t)n_threads * sizeof(*p->done));
     if (cpus) {
         p->cpus = malloc((size_t)n_threads * sizeof(int));
@@ -198,36 +238,44 @@ struct janas_pool *janas_pool_create(int n_threads, const int *cpus)
     }
     if (!p->threads || !p->done || (cpus && !p->cpus)) {
         free(p->threads);
-        free(p->done);
+        janas_aligned_free(p->done);
         free(p->cpus);
         free(p);
         return NULL;
     }
-    p->last_active = 0;
+    p->last_set = 0;
     pthread_mutex_init(&p->lock, NULL);
     pthread_cond_init(&p->wake, NULL);
     pthread_cond_init(&p->wake_idle, NULL);
     for (int i = 1; i < n_threads; i++) {
         struct worker_arg *wa = malloc(sizeof(*wa));
-        if (!wa)
-            abort();
-        wa->p = p;
-        wa->tid = i;
-        if (pthread_create(&p->threads[i], NULL, worker, wa) != 0)
-            abort();
+        if (wa) {
+            wa->p = p;
+            wa->tid = i;
+        }
+        if (!wa || pthread_create(&p->threads[i], NULL, worker, wa) != 0) {
+            /* a library does not end its host: the threads started stop,
+               and the caller hears NULL */
+            free(wa);
+            p->n_threads = i;
+            janas_pool_destroy(p);
+            return NULL;
+        }
     }
     return p;
 }
 
 static void pool_trace_run(struct janas_pool *p, janas_pool_fn fn,
-                           const char *name, double wall, int active);
+                           const char *name, double t0, double t1, int active);
 
 void janas_pool_run_named(struct janas_pool *p, janas_pool_fn fn, void *arg,
                           const char *name)
 {
     p->fn = fn;
     p->arg = arg;
-    int active = p->active;
+    unsigned set = (unsigned)p->active | (unsigned)p->skip_lo << 8 |
+                   (unsigned)p->skip_hi << 16;
+    int active = ticket_n(set);
     double t0 = tracing() ? now() : 0;
     /*
      * The lock and the broadcast are for the threads that are asleep, and
@@ -238,10 +286,12 @@ void janas_pool_run_named(struct janas_pool *p, janas_pool_fn fn, void *arg,
      * to sleep after that read reads the ticket again under the lock, and
      * finds it already changed.
      */
-    int grew = active > p->last_active; /* threads wanted back: they sleep
-                                           apart, on wake_idle */
-    p->last_active = active;
-    atomic_store_explicit(&p->ticket, ++p->runs << 8 | (unsigned)active,
+    /* threads wanted back: they sleep apart, on wake_idle */
+    int grew = 0;
+    for (int i = 1; i < p->n_threads && !grew && set != p->last_set; i++)
+        grew = ticket_tid(set, i) >= 0 && ticket_tid(p->last_set, i) < 0;
+    p->last_set = set;
+    atomic_store_explicit(&p->ticket, ++p->runs << 24 | set,
                           memory_order_seq_cst);
     if (grew || atomic_load_explicit(&p->sleepers, memory_order_seq_cst)) {
         pthread_mutex_lock(&p->lock);
@@ -255,20 +305,23 @@ void janas_pool_run_named(struct janas_pool *p, janas_pool_fn fn, void *arg,
     fn(arg, 0, active);
     if (tracing())
         p->done[0].work += now() - w0;
-    for (int i = 1; i < active; i++)
-        while (atomic_load_explicit(&p->done[i].run, memory_order_acquire) !=
-               p->runs)
-            cpu_relax();
+    for (int i = 1; i < p->n_threads; i++)
+        if (ticket_tid(set, i) >= 0)
+            while (
+                atomic_load_explicit(&p->done[i].run, memory_order_acquire) !=
+                (p->runs & ((1ull << 40) - 1)))
+                cpu_relax();
     if (tracing())
-        pool_trace_run(p, fn, name, now() - t0, active);
+        pool_trace_run(p, fn, name, t0, now(), active);
 }
 
 /* The trace of one run, from the caller's thread: nothing here is shared. */
 static void pool_trace_run(struct janas_pool *p, janas_pool_fn fn,
-                           const char *name, double wall, int active)
+                           const char *name, double t0, double t1, int active)
 {
-    double w = 0;
-    for (int i = 0; i < active; i++)
+    double wall = t1 - t0;
+    double w = 0; /* every thread's: those out of this run add nothing */
+    for (int i = 0; i < p->n_threads; i++)
         w += p->done[i].work;
     int i = 0;
     while (i < n_sites && sites[i].fn != fn)
@@ -285,6 +338,25 @@ static void pool_trace_run(struct janas_pool *p, janas_pool_fn fn,
     sites[i].threads += (unsigned long long)active;
     sites[i].runs++;
     p->work_prev = w;
+    if (!p->trace_gap) {
+        pthread_mutex_lock(&traced_lock);
+        if (n_traced < 8 && (p->trace_gap = calloc(1, sizeof *p->trace_gap)))
+            traced[n_traced++] = p;
+        pthread_mutex_unlock(&traced_lock);
+        if (!p->trace_gap)
+            return;
+    }
+    struct trace_gaps *g = p->trace_gap;
+    if (p->trace_epoch != trace_epoch) /* a new count: from this run on */
+        memset(g, 0, sizeof *g);
+    else {
+        g->s[p->trace_site][i] += t0 - p->trace_end;
+        g->n[p->trace_site][i]++;
+    }
+    g->runs++;
+    p->trace_epoch = trace_epoch;
+    p->trace_end = t1;
+    p->trace_site = i;
 }
 
 void janas_pool_trace_reset(void)
@@ -293,6 +365,7 @@ void janas_pool_trace_reset(void)
         sites[i].wall = sites[i].work = 0;
         sites[i].runs = sites[i].threads = 0;
     }
+    trace_epoch++;
 }
 
 void janas_pool_trace_report(const char *what, double wall)
@@ -327,6 +400,44 @@ void janas_pool_trace_report(const char *what, double wall)
     }
     fprintf(stderr, "  %-16s %9s %6s %9.1f %7.1f%%\n", "all", "", "", tw * 1e3,
             off > 0 ? 100 * (off - tk) / off : 0);
+    /* the caller alone, by the runs it falls between, in the pool that ran
+       most since the reset: the largest */
+    struct trace_gaps *g = NULL;
+    pthread_mutex_lock(&traced_lock);
+    for (int k = 0; k < n_traced; k++)
+        if (traced[k]->trace_epoch == trace_epoch &&
+            (!g || traced[k]->trace_gap->runs > g->runs))
+            g = traced[k]->trace_gap;
+    pthread_mutex_unlock(&traced_lock);
+    if (!g)
+        return;
+    double gt = 0;
+    for (int a = 0; a < n_sites; a++)
+        for (int b = 0; b < n_sites; b++)
+            gt += g->s[a][b];
+    if (gt <= 0)
+        return;
+    fprintf(stderr,
+            "the caller alone between runs, %.0f ms:\n%-36s %9s %9s "
+            "%9s\n",
+            gt * 1e3, "  after -> before", "times", "ms", "us each");
+    static char listed[32][32];
+    memset(listed, 0, sizeof listed);
+    for (int k = 0; k < 16; k++) {
+        int ba = -1, bb = -1;
+        for (int a = 0; a < n_sites; a++)
+            for (int b = 0; b < n_sites; b++)
+                if (g->n[a][b] && !listed[a][b] &&
+                    (ba < 0 || g->s[a][b] > g->s[ba][bb]))
+                    ba = a, bb = b;
+        if (ba < 0 || g->s[ba][bb] < 0.005 * gt)
+            break;
+        listed[ba][bb] = 1;
+        char pair[64];
+        snprintf(pair, sizeof pair, "%s -> %s", sites[ba].name, sites[bb].name);
+        fprintf(stderr, "  %-34s %9llu %9.1f %9.1f\n", pair, g->n[ba][bb],
+                g->s[ba][bb] * 1e3, g->s[ba][bb] * 1e6 / g->n[ba][bb]);
+    }
 }
 
 int janas_pool_get_spin(const struct janas_pool *p)
@@ -348,17 +459,36 @@ int janas_pool_size(const struct janas_pool *p)
 void janas_pool_set_active(struct janas_pool *p, int n)
 {
     p->active = n < 1 ? 1 : (n > p->n_threads ? p->n_threads : n);
+    p->skip_lo = p->skip_hi = 0;
+}
+
+void janas_pool_set_active_skip(struct janas_pool *p, int n, int lo, int hi)
+{
+    janas_pool_set_active(p, n);
+    if (lo >= 1 && hi > lo && hi <= p->active && hi - lo < p->active) {
+        p->skip_lo = lo;
+        p->skip_hi = hi;
+    }
 }
 
 int janas_pool_active(const struct janas_pool *p)
 {
-    return p->active;
+    return p->skip_hi > p->skip_lo ? p->active - (p->skip_hi - p->skip_lo)
+                                   : p->active;
 }
 
 void janas_pool_destroy(struct janas_pool *p)
 {
     if (!p)
         return;
+    if (p->trace_gap) {
+        pthread_mutex_lock(&traced_lock);
+        for (int k = 0; k < n_traced; k++)
+            if (traced[k] == p)
+                traced[k] = traced[--n_traced];
+        pthread_mutex_unlock(&traced_lock);
+        free(p->trace_gap);
+    }
     pthread_mutex_lock(&p->lock);
     atomic_store(&p->stop, true);
     pthread_cond_broadcast(&p->wake);
@@ -370,7 +500,7 @@ void janas_pool_destroy(struct janas_pool *p)
     pthread_cond_destroy(&p->wake);
     pthread_cond_destroy(&p->wake_idle);
     free(p->threads);
-    free(p->done);
+    janas_aligned_free(p->done);
     free(p->cpus);
     free(p);
 }

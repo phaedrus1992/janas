@@ -147,6 +147,213 @@ const struct janas_model_entry janas_catalog[] = {
      .flat_sha =
          "138d1db3af7e48d3bd36a428f7a81dfd8813434521aced84459c546e4830ab5b",
      .ram_gb = 32},
+    /* PrismML's ternary Qwen3.8-27B (Apache 2.0), its PTQ1_0 in Janas'
+       panels (PTQ1_P: gguf2jns --panels, the same bits); Qwen3.8-27B's own
+       MTP block from unsloth's GGUF (Apache 2.0), copied by hf2jns_mtp with
+       the converted model (its output head and embedding Bonsai's) */
+    {.name = "bonsai-2-27b",
+     .what = "Ternary-Bonsai-2-27B, PrismML's ternary Qwen3.8-27B, with "
+             "Qwen3.8-27B's MTP block",
+     .repo = "prism-ml/Ternary-Bonsai-2-27B-gguf",
+     .parts = {"Ternary-Bonsai-2-27B-PTQ1_0.gguf"},
+     .part_sha =
+         {"53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3"},
+     .gguf_gb = 5.95,
+     .out = "bonsai-2-27b-ptq1_p.jns",
+     .jns_repo = "prabanta-dev/Ternary-Bonsai-2-27B-JNS",
+     .jns_gb = 5.95,
+     .flat_sha =
+         "0b7e2c144d2cbc9aab131da09927011b00fcb24a3a1dea18077df00d161bea67",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_repo = "unsloth/Qwen3.8-27B-GGUF",
+     .extra_src = "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+     .extra_src_sha =
+         "50d9ce5a6da381bbcfb31061cf73df94a90e6faf8efeddee379a9cb8f1501c6e",
+     .extra_out = "bonsai-2-27b-mtp-qwen3.8.jns",
+     .extra_sha =
+         "545d3f8ec51764452f59f51391b081f278a41d97d3aa3908ac1e3c568e2b42a0",
+     .ram_gb = 8,
+     .panels = 1},
+    /* its agentic release (Apache 2.0): the same architecture and ternary
+       format, PrismML's own MTP block inside the file (blk.64, Q4_0, not
+       rotated) */
+    {.name = "bonsai-2.5-27b",
+     .what = "Ternary-Bonsai-2.5-27B, PrismML's agentic ternary Qwen3.8-27B, "
+             "with its own MTP block",
+     .repo = "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+     .parts = {"Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"},
+     .part_sha =
+         {"e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431"},
+     .gguf_gb = 6.23,
+     .out = "bonsai-2.5-27b-ptq1_p.jns",
+     .jns_repo = "prabanta-dev/Ternary-Bonsai-2.5-27B-JNS",
+     .jns_gb = 6.23,
+     .flat_sha =
+         "49d5ddddda13f5d5dba17f93faeadc04c8cf70849c9405f04fe11a54b5ac86dc",
+     .ram_gb = 8,
+     .panels = 1},
+    /* Qwen Community License 1.0 (MODELS.md): converted files may be
+       published with its notice, which the repository carries */
+    {.name = "qwen3.8-flash-next",
+     .what = "Qwen3.8-Flash-Next, 512 experts, ISTA's 2-bit GSQ, with its MTP "
+             "block",
+     .repo = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+     .parts = {"Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf",
+               "Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00002-of-00002.gguf"},
+     .part_sha =
+         {"69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720",
+          "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"},
+     .gguf_gb = 66.4,
+     .out = "qwen3.8-flash-next-gsq-q20.jns",
+     .jns_repo = "prabanta-dev/Qwen3.8-Flash-Next-JNS",
+     .jns_gb = 68.38,
+     .flat_sha =
+         "b5b4dbe4e3ae01bffc41acefa0d1e62afdfe4b5b9bc24c2a3fab591a41f9087f",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_repo = "unsloth/Qwen3.8-Flash-Next-GGUF",
+     .extra_src = "MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf",
+     .extra_src_sha =
+         "8087dbb39fc73f79ac069b1debe4069a44b73ada900c8bd761569d43a5a90231",
+     .extra_out = "qwen3.8-flash-next-mtp-q4km.jns",
+     .extra_sha =
+         "d9c9dd94ef2e52391613db98c2e34c574341c48ab8752454696534d0f69a29ca",
+     .ram_gb = 32},
+    /* Apache 2.0: ggml-org's Q4_K_M as published now, three parts, no
+       importance matrix, the n-gram table in IQ4_NL */
+    {.name = "qwen4-35b-a3b",
+     .what = "Qwen4-35B-A3B, 256 experts, Q4_K_M, with its MTP block",
+     .repo = "ggml-org/Qwen4-35B-A3B-GGUF",
+     .parts = {"Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+               "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+               "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf"},
+     .part_sha =
+         {"3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c",
+          "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634",
+          "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"},
+     .gguf_gb = 32.9,
+     .out = "qwen4-35b-a3b-gq4km.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-JNS",
+     .jns_gb = 33.82,
+     .flat_sha =
+         "c59db03ae920a349ddc801af5176e737d44d96e6f3659ad63fab181b886a20dc",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     .extra_src_sha =
+         "26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2",
+     .extra_out = "qwen4-35b-a3b-gq4km-mtp-q8.jns",
+     .extra_sha =
+         "03a192fc68b4f222f50a3fe57b1835b94953f7fe51978946a4d3dcb16b55bf11",
+     .ram_gb = 32},
+    /* Apache 2.0. Converted on 5 December 2026 from ggml-org's first
+       Q4_K_M, a single file of 36.0 GB quantized with an importance matrix
+       (SHA-256 064e8f1c...), which their repository no longer has:
+       published converted only, so --from-gguf has no file to start
+       from. The MTP blocks of both: from Qwen's updated block (7 Dec 2026,
+       ggml-org's mtp-Qwen4-35B-A3B-Q8_0.gguf 26cf4dec...), issue #87 */
+    {.name = "qwen4-35b-a3b-imatrix",
+     .what = "Qwen4-35B-A3B, ggml-org's first Q4_K_M, with an importance "
+             "matrix, and its MTP block",
+     .repo = "ggml-org/Qwen4-35B-A3B-GGUF",
+     .out = "qwen4-35b-a3b-q4km.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-JNS",
+     .jns_gb = 36.93,
+     .flat_sha =
+         "c12b76778dbb75e7f09d3ad5ad7da3aea0d916cf495934b4afb67d12fcfe5bd1",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     .extra_src_sha =
+         "26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2",
+     .extra_out = "qwen4-35b-a3b-q4km-mtp-q8.jns",
+     .extra_sha =
+         "45eb35bbe3db136c40c9394421711f5ebcc8f975909b971668c0650ff637cf74",
+     .ram_gb = 32},
+    /* Apache 2.0 (Qwen's weights), MIT (LookAtMyQuant's quantization):
+       LookAtMyQuant's packs, every weight in its own format (lamq.h),
+       converted by lamq2jns from revisions db52dc24 and d81e9145 on 10
+       December 2026; not GGUF, so published converted only */
+    {.name = "qwen4-35b-a3b-lamq-14.7",
+     .what = "Qwen4-35B-A3B, LookAtMyQuant's 14.7 GB quantization",
+     .repo = "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB",
+     .out = "qwen4-35b-a3b-lamq-14.7.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-LookAtMyQuant-JNS",
+     .jns_gb = 22.67,
+     .flat_sha =
+         "1bc63923a14e4c12e236c8627009b9855aa07bc96538882e1d08bb8d35fa901b",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     .extra_repo = "ggml-org/Qwen4-35B-A3B-GGUF",
+     .extra_src_sha =
+         "26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2",
+     .extra_out = "qwen4-35b-a3b-lamq-mtp-q8.jns",
+     .extra_sha =
+         "03a192fc68b4f222f50a3fe57b1835b94953f7fe51978946a4d3dcb16b55bf11",
+     .ram_gb = 16},
+    {.name = "qwen4-35b-a3b-lamq-19.1",
+     .what = "Qwen4-35B-A3B, LookAtMyQuant's 19.1 GB quantization",
+     .repo = "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-19.1GB",
+     .out = "qwen4-35b-a3b-lamq-19.1.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-LookAtMyQuant-JNS",
+     .jns_gb = 27.11,
+     .flat_sha =
+         "0c3a6711529b34478751dab409e8cf41ebb913fe7dbd2082bfd60aaa547ab09a",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     .extra_repo = "ggml-org/Qwen4-35B-A3B-GGUF",
+     .extra_src_sha =
+         "26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2",
+     .extra_out = "qwen4-35b-a3b-lamq-mtp-q8.jns",
+     .extra_sha =
+         "03a192fc68b4f222f50a3fe57b1835b94953f7fe51978946a4d3dcb16b55bf11",
+     .ram_gb = 24},
+    /* Apache 2.0 (Qwen's weights, the quantization the same): ISTA-DASLab's
+       GSQ-RCO IQ3_XXS of revision 5ad37d06, a type chosen for each tensor
+       (IQ1_M to IQ3_S experts, IQ4_XS to Q8_0 dense), its n-gram table the
+       Q8_0 one beside it as the second part, converted by gguf2jns on 10
+       December 2026 (the sparse attention's BF16 k and v as Q8_0); its own
+       MTP block (Q4_K) in the GGUF, written beside it. Its GGUF's second part
+       is named apart (ngram/), so published converted only */
+    {.name = "qwen4-35b-a3b-gsq",
+     .what = "Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS, with its MTP block",
+     .repo = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+     .out = "qwen4-35b-a3b-gsq-iq3xxs.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-GSQ-RCO-JNS",
+     .jns_gb = 37.29,
+     .flat_sha =
+         "efddf6ea77fe58d413a164954d78eaff8227ce0467bf5a750980a6d9ee5d1be2",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+     .extra_repo = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+     .extra_src_sha =
+         "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
+     .extra_out = "qwen4-35b-a3b-gsq-iq3xxs-mtp.jns",
+     .extra_sha =
+         "26482635847c0c904568fd7c5a4db78d719562116be3a676a5015f1428bca11c",
+     .ram_gb = 16},
+    /* Apache 2.0: unsloth's UD-IQ1_M (experts' gate and up IQ1_M, down
+       IQ2_XXS), two parts, its built-in MTP block Qwen's updated one (part
+       1 of 7 December 2026), converted by gguf2jns on 11 December 2026 */
+    {.name = "qwen4-35b-a3b-iq1m",
+     .what = "Qwen4-35B-A3B, unsloth's UD-IQ1_M, with its MTP block",
+     .repo = "unsloth/Qwen4-35B-A3B-GGUF",
+     .parts = {"UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf",
+               "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf"},
+     .part_sha =
+         {"0853d8fb30bf39283ae641ace1a882db3525618c7a3e08c0dd56c9d4655810fe",
+          "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
+     .gguf_gb = 22.35,
+     .out = "qwen4-35b-a3b-unsloth-iq1m.jns",
+     .jns_repo = "prabanta-dev/Qwen4-35B-A3B-UD-IQ1_M-JNS",
+     .jns_gb = 22.36,
+     .flat_sha =
+         "b619e18bb335b476e30e23ce4d56ff981a38917c018a2c72505883c9a8d01ca3",
+     .extra = JANAS_EXTRA_BLOCK,
+     .extra_src = "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf",
+     .extra_src_sha =
+         "0853d8fb30bf39283ae641ace1a882db3525618c7a3e08c0dd56c9d4655810fe",
+     .extra_out = "qwen4-35b-a3b-unsloth-iq1m-mtp.jns",
+     .extra_sha =
+         "b4f4b5e833d09b40cd89666e808cdabd474534b0f3dc20af8a52241b481374df",
+     .ram_gb = 16},
     {.name = "qwen3-30b-a3b",
      .what = "Qwen3-30B-A3B, mixture of experts",
      .repo = "Qwen/Qwen3-30B-A3B-GGUF",
@@ -242,6 +449,24 @@ const struct janas_model_entry janas_catalog[] = {
          "5c9bc4cb6f739193fac5e4daa30c922f73255acf41443ecfc0123ef084584559",
      .ram_gb = 32,
      .fast = "--head 4 --bits 4"},
+    /* the model tried in the editor (docs/editor.md, code-completion.md):
+       it fills in the middle and has no recurrent layers, so it completes
+       at the cursor as well as writing code; held whole in memory for
+       that */
+    {.name = "qwen3-coder-30b-a3b",
+     .what = "Qwen3-Coder-30B-A3B-Instruct, mixture of experts, for code "
+             "and completion in the editor",
+     .repo = "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+     .parts = {"Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"},
+     .part_sha =
+         {"fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad"},
+     .gguf_gb = 18.6,
+     .out = "qwen3-coder-30b-a3b-q4km.jns",
+     .jns_repo = "prabanta-dev/Qwen3-Coder-30B-A3B-Instruct-JNS",
+     .jns_gb = 18.56,
+     .flat_sha =
+         "bee7d25509e911a195cbf05a157e69bb05a62d2241cca2c4fdcfef269dcb2bdd",
+     .ram_gb = 32},
     {.name = "qwen3-coder-next",
      .what = "Qwen3-Coder-Next, mixture of experts, for code",
      .repo = "Qwen/Qwen3-Coder-Next-GGUF",
@@ -265,6 +490,59 @@ const struct janas_model_entry janas_catalog[] = {
          "0276b0697a05075fec8ab076a757205537804ff41dd7e9dadace7c6993763563",
      .ram_gb = 32,
      .fast = "--head 4 --bits 4"},
+    /* DeepSeek's own checkpoint, by hf2jns_ds4 (there is no GGUF of the
+       original weights): its experts MXFP4 bit for bit, the dense FP8
+       matrices Q8_0; and its MTP block, hf2jns_ds4 --mtp. MIT: the
+       converted files may be published (MODELS.md) */
+    {.name = "deepseek-v4-flash",
+     .what = "DeepSeek-V4-Flash, 284B, 13B active, from DeepSeek's own "
+             "weights, with its MTP block",
+     .repo = "deepseek-ai/DeepSeek-V4-Flash",
+     .out = "deepseek-v4-flash.jns",
+     .jns_repo = "prabanta-dev/DeepSeek-V4-Flash-JNS",
+     .jns_gb = 159.09,
+     .flat_sha =
+         "37b0d0b9a74820d2f69886b14e663b363605ab0edb2a2249072ee7230223d87a",
+     .extra = JANAS_EXTRA_HF2JNS,
+     .extra_src = "hf:deepseek-ai/DeepSeek-V4-Flash",
+     .extra_out = "deepseek-v4-flash-mtp.jns",
+     .extra_sha =
+         "8d46e88068b98e520b6ccc0f463d8b4cf53597dd16f72d8a5f665cfd92ec765c",
+     .ram_gb = 32},
+    /* Thinking Machines' looped mixture of experts, unsloth's GGUF (its
+       experts NVFP4 with a scale an expert), in one step; Apache 2.0 with
+       Thinking Machines' Model Acceptable Use Policy (MODELS.md) */
+    {.name = "inkling-2-mini",
+     .what = "Thinking Machines Inkling-2-Mini, 26.4B, 3.4B active, its "
+             "middle layers run three times",
+     .repo = "unsloth/Inkling-2-Mini-GGUF",
+     .parts = {"Inkling-2-Mini-UD-Q4_K_M.gguf"},
+     .part_sha =
+         {"78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae"},
+     .gguf_gb = 16.61,
+     .out = "inkling-2-mini-ud-q4km.jns",
+     .jns_repo = "prabanta-dev/Inkling-2-Mini-JNS",
+     .jns_gb = 18.25,
+     .flat_sha =
+         "82456e0707c6e02b0a331a014de2fb53e0a6b57dae611116b81207ff9ac11a07",
+     .ram_gb = 16},
+    /* NVIDIA's own 24GB GGUF, in one step (no planes: its experts are
+       IQ2_XXS); under NVIDIA's OpenMDW-1.1, which lets it be passed on
+       with the licence and NVIDIA's notices (MODELS.md) */
+    {.name = "nemotron-3.5-bolt-74b",
+     .what = "NVIDIA Nemotron-3.5-Bolt-74B-A9B, mixture of experts with "
+             "Mamba-2 layers, its experts at two bits",
+     .repo = "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF",
+     .parts = {"NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"},
+     .part_sha =
+         {"91d63363e782c8a3d5f4be42816eba8e0d42dd2530bd07a7d0d2dc440599af75"},
+     .gguf_gb = 22.0,
+     .out = "nemotron-3.5-bolt-74b-24gb.jns",
+     .jns_repo = "prabanta-dev/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-JNS",
+     .jns_gb = 22.02,
+     .flat_sha =
+         "5c67c321b7e4dd2397d990bb12cd4ae5cd08db2edd75dbbc71b7aeea139b54c1",
+     .ram_gb = 32},
     {.name = "qwen3-embedding-0.6b",
      .what = "Qwen3-Embedding-0.6B, for janas-server --embedding-model",
      .repo = "Qwen/Qwen3-Embedding-0.6B-GGUF",
@@ -279,6 +557,32 @@ const struct janas_model_entry janas_catalog[] = {
          "1e8eb8cbeba7a1a657354d259c5730bb79f6087160a9ca8da901bd08bdbe943f",
      .ram_gb = 2,
      .not_chat = 1},
+    /* speech to text: OpenAI's checkpoints converted by hf2jns_whisper
+       (half precision as released), so their JNS alone is downloaded */
+    {.name = "whisper-small",
+     .what = "Whisper small, speech to text (dictation), for janas-server "
+             "--speech-model",
+     .repo = "openai/whisper-small",
+     .out = "whisper-small.jns",
+     .jns_repo = "prabanta-dev/whisper-small-JNS",
+     .jns_gb = 0.49,
+     .flat_sha =
+         "78401176c4abda8124188d429ac777ed79bd7e63b262d4f1f0075066b42b316a",
+     .ram_gb = 4,
+     .not_chat = 1,
+     .speech = 1},
+    {.name = "whisper-large-v3-turbo",
+     .what = "Whisper large-v3-turbo, speech to text, more accurate, for "
+             "janas-server --speech-model",
+     .repo = "openai/whisper-large-v3-turbo",
+     .out = "whisper-large-v3-turbo.jns",
+     .jns_repo = "prabanta-dev/whisper-large-v3-turbo-JNS",
+     .jns_gb = 1.63,
+     .flat_sha =
+         "b2396b2c413af93a471b3f14ff6f0076630cc27f2e8a181cc982ac0d23d91b34",
+     .ram_gb = 8,
+     .not_chat = 1,
+     .speech = 1},
     {.name = "gemma-4-e2b",
      .what = "Gemma-4-E2B-it, with its assistant",
      .repo = "unsloth/gemma-4-E2B-it-GGUF",
@@ -388,18 +692,41 @@ int janas_models_dir(char *buf, size_t len)
     return n > 0 && (size_t)n < len ? 0 : -1;
 }
 
+/* a separator of a path: on Windows the backslash too, which its own
+   paths use (C:\Users\...\janas); only the slash was taken, and a
+   folder whose parent was missing could not be made there */
+static int is_sep(char c)
+{
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
 int janas_mkdirs(const char *dir)
 {
     char p[4096];
     int n = snprintf(p, sizeof(p), "%s", dir);
     if (n <= 0 || (size_t)n >= sizeof(p))
         return -1;
-    for (char *c = p + 1; *c; c++)
-        if (*c == '/') {
+    /* without the separators it ends with ("dir/", a zip's folder): Windows's
+       stat() finds no "C:/x/" even when C:/x is there */
+    while (n > 1 && is_sep(p[n - 1]) && !(n == 3 && p[1] == ':'))
+        p[--n] = 0;
+    char *c = p + 1;
+#ifdef _WIN32
+    if (p[0] && p[1] == ':') /* a drive's root is there already */
+        c = p + 2;
+#endif
+    for (; *c; c++)
+        if (is_sep(*c) && !is_sep(c[-1])) {
+            char sep = *c;
             *c = 0;
-            if (mkdir(p, 0755) != 0 && errno != EEXIST)
-                return -1;
-            *c = '/';
+            /* a part that cannot be made may be one that is there and
+               cannot be made again (a share's root): the end decides */
+            mkdir(p, 0755);
+            *c = sep;
         }
     if (mkdir(p, 0755) != 0 && errno != EEXIST)
         return -1;

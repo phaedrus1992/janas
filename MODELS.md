@@ -123,6 +123,79 @@ e40ec6c58ef2390c7a4ce8c9b7b6b384ed4e55c9980f646d1c98e83e2c018115  qwen3.5-9b-q4k
 138d1db3af7e48d3bd36a428f7a81dfd8813434521aced84459c546e4830ab5b  qwen3.8-27b-ud-q4kxl.jns   (gguf2jns)
 ```
 
+**Ternary-Bonsai-2-27B** (`bonsai-2-27b`), dense, from [`prism-ml/Ternary-Bonsai-2-27B-gguf`](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf) at revision `839bd570`, PrismML's ternary model derived from Qwen3.8-27B (its weights -1, 0 or +1 with a scale for every 128, in a basis turned by their Walsh-Hadamard rotation), Apache 2.0. Its PTQ1_0 file converted in one step with `gguf2jns --panels`, which writes every PTQ1_0 matrix but the token embedding as PTQ1_P, Janas' panels of eight rows: the same trits and scales, moved; two runs give the same bytes. Its multi-token prediction block is Qwen3.8-27B's own, from [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) at `4af51b35` (folder `MTP`, Apache 2.0), copied by `hf2jns_mtp` with the converted model, whose embedding and output head it uses; the same bytes from the PTQ1_0 file or the PTQ1_P one. Both files are published in [`prabanta-dev/Ternary-Bonsai-2-27B-JNS`](https://huggingface.co/prabanta-dev/Ternary-Bonsai-2-27B-JNS) with the Apache 2.0 licence (`janas-get bonsai-2-27b`).
+
+```
+53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3  Ternary-Bonsai-2-27B-PTQ1_0.gguf
+0b7e2c144d2cbc9aab131da09927011b00fcb24a3a1dea18077df00d161bea67  bonsai-2-27b-ptq1_p.jns   (gguf2jns --panels)
+50d9ce5a6da381bbcfb31061cf73df94a90e6faf8efeddee379a9cb8f1501c6e  mtp-Qwen3.8-27B-Q4_0.gguf
+545d3f8ec51764452f59f51391b081f278a41d97d3aa3908ac1e3c568e2b42a0  bonsai-2-27b-mtp-qwen3.8.jns   (hf2jns_mtp)
+```
+
+**Ternary-Bonsai-2.5-27B** (`bonsai-2.5-27b`), PrismML's agentic release of the same model, from [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) at revision `28a7093c`, Apache 2.0: the same architecture, ternary format and rotation, its own multi-token prediction block inside the file (`-mtp`: the model's 64 layers and the block as a 65th, in Q4_0, not rotated). Converted in one step with `gguf2jns --panels`, the block with it; two runs give the same bytes. The converted file is published in [`prabanta-dev/Ternary-Bonsai-2.5-27B-JNS`](https://huggingface.co/prabanta-dev/Ternary-Bonsai-2.5-27B-JNS) with the Apache 2.0 licence (`janas-get bonsai-2.5-27b`).
+
+```
+e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431  Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+49d5ddddda13f5d5dba17f93faeadc04c8cf70849c9405f04fe11a54b5ac86dc  bonsai-2.5-27b-ptq1_p.jns   (gguf2jns --panels)
+```
+
+**Qwen3.8-Flash-Next**, a mixture of 512 experts, from [`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) at revision `ed59f920`, ISTA's GSQ-RCO quantization in Q2_0 (folder `Q2_0`), a quantization of [`Qwen/Qwen3.8-Flash-Next`](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) at `de4b8e4d`. Two parts, the first given to `gguf2jns`, which reads the second beside it; converted in one step. Its multi-token prediction block is a GGUF file of its own, from [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) at `766911a6` (folder `MTP`), copied by `hf2jns_mtp` with the converted model ([how](docs/models.md)); two runs of it give the same bytes. Under the Qwen Community License 1.0, not Apache 2.0 ([below](#what-this-project-redistributes)).
+
+```
+69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720  Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf
+316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113  Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00002-of-00002.gguf
+b5b4dbe4e3ae01bffc41acefa0d1e62afdfe4b5b9bc24c2a3fab591a41f9087f  qwen3.8-flash-next-gsq-q20.jns   (gguf2jns)
+8087dbb39fc73f79ac069b1debe4069a44b73ada900c8bd761569d43a5a90231  mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf
+d9c9dd94ef2e52391613db98c2e34c574341c48ab8752454696534d0f69a29ca  qwen3.8-flash-next-mtp-q4km.jns   (hf2jns_mtp)
+```
+
+**Qwen4-35B-A3B**, a mixture of 256 experts, from [`ggml-org/Qwen4-35B-A3B-GGUF`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) at revision `d41263c4`, its Q4_K_M in three parts (no importance matrix, the n-gram table in IQ4_NL), a quantization of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0, on its page). The first part given to `gguf2jns`, which reads the others beside it; converted in one step on 7 December 2026. Its multi-token prediction block is ggml-org's `mtp-Qwen4-35B-A3B-Q8_0.gguf`, copied by `hf2jns_mtp` with the converted model, whose metadata its header takes. Both files are in [`prabanta-dev/Qwen4-35B-A3B-JNS`](https://huggingface.co/prabanta-dev/Qwen4-35B-A3B-JNS) with the Apache 2.0 licence (`janas-get qwen4-35b-a3b`).
+
+```
+3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c  Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
+5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634  Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf
+70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7  Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf
+c59db03ae920a349ddc801af5176e737d44d96e6f3659ad63fab181b886a20dc  qwen4-35b-a3b-gq4km.jns   (gguf2jns)
+26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2  mtp-Qwen4-35B-A3B-Q8_0.gguf
+03a192fc68b4f222f50a3fe57b1835b94953f7fe51978946a4d3dcb16b55bf11  qwen4-35b-a3b-gq4km-mtp-q8.jns   (hf2jns_mtp)
+```
+
+**Qwen4-35B-A3B with an importance matrix** (`qwen4-35b-a3b-imatrix`), a quantization of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0, on its page), from the first Q4_K_M that [`ggml-org/Qwen4-35B-A3B-GGUF`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) published on 4 December 2026: a single file of 36,007,915,136 bytes, quantized with an importance matrix, downloaded that day and kept here. The repository no longer has it in any revision: its Q4_K_M is now three parts of 32.9 GB, without an importance matrix and with the n-gram table in IQ4_NL, a different file. So this one cannot be rebuilt from what is published, and is published converted, with the fingerprint of the GGUF it came from. Converted in one step on 5 December 2026. Its multi-token prediction block is ggml-org's `mtp-Qwen4-35B-A3B-Q8_0.gguf` (the same bytes in every revision of the repository), copied by `hf2jns_mtp` with the converted model. Both files are in [`prabanta-dev/Qwen4-35B-A3B-JNS`](https://huggingface.co/prabanta-dev/Qwen4-35B-A3B-JNS) with the Apache 2.0 licence (`janas-get qwen4-35b-a3b-imatrix`).
+
+```
+064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea  Qwen4-35B-A3B-Q4_K_M.gguf   (no longer published)
+c12b76778dbb75e7f09d3ad5ad7da3aea0d916cf495934b4afb67d12fcfe5bd1  qwen4-35b-a3b-q4km.jns   (gguf2jns)
+26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2  mtp-Qwen4-35B-A3B-Q8_0.gguf
+45eb35bbe3db136c40c9394421711f5ebcc8f975909b971668c0650ff637cf74  qwen4-35b-a3b-q4km-mtp-q8.jns   (hf2jns_mtp)
+```
+
+**Qwen4-35B-A3B from LookAtMyQuant** (`qwen4-35b-a3b-lamq-14.7`, `qwen4-35b-a3b-lamq-19.1`), quantizations of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0, on its page) made with [LookAtMyQuant](https://github.com/ShinMegamiBoson/lookatmyquant) (MIT): [`shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB`](https://huggingface.co/shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB) at revision `db52dc24` and [`shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-19.1GB`](https://huggingface.co/shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-19.1GB) at revision `d81e9145`, both of 5 December 2026. Their files are not GGUF: `lamq2jns` converts a pack's directory into a JNS that keeps every weight in its own format (the trellis and Lloyd-Max codes, NVFP4 with its rotation, the 16-bit tensors), with the metadata of a Qwen4-35B-A3B JNS (hyperparameters and tokenizer, the pack has none). Converted on 10 December 2026 and published converted, in [`prabanta-dev/Qwen4-35B-A3B-LookAtMyQuant-JNS`](https://huggingface.co/prabanta-dev/Qwen4-35B-A3B-LookAtMyQuant-JNS). Their multi-token prediction block is Qwen's, ggml-org's `mtp-Qwen4-35B-A3B-Q8_0.gguf` as `hf2jns_mtp` writes it for `qwen4-35b-a3b`, under a name of its own beside them.
+
+```
+1bc63923a14e4c12e236c8627009b9855aa07bc96538882e1d08bb8d35fa901b  qwen4-35b-a3b-lamq-14.7.jns   (lamq2jns)
+0c3a6711529b34478751dab409e8cf41ebb913fe7dbd2082bfd60aaa547ab09a  qwen4-35b-a3b-lamq-19.1.jns   (lamq2jns)
+26cf4dec3de9cbca3ed3f5a72278b091f86ab90320d4eaffc2b1557b744f7eb2  mtp-Qwen4-35B-A3B-Q8_0.gguf
+03a192fc68b4f222f50a3fe57b1835b94953f7fe51978946a4d3dcb16b55bf11  qwen4-35b-a3b-lamq-mtp-q8.jns   (hf2jns_mtp, the same bytes as qwen4-35b-a3b-gq4km-mtp-q8.jns)
+```
+
+**Qwen4-35B-A3B from GSQ-RCO** (`qwen4-35b-a3b-gsq`), a quantization of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0, on its page) made by ISTA-DASLab with [GSQ](https://github.com/IST-DASLab/GSQ) and [RCO](https://github.com/IST-DASLab/RCO) (Apache 2.0): [`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) at revision `5ad37d06`, its IQ3_XXS build (a type chosen for each tensor, 3.25 bits per weight) with the Q8_0 n-gram table of the same repository as its second part. Converted by `gguf2jns` on 10 December 2026, the sparse attention's k and v, BF16 in the GGUF, written as Q8_0; the build's own multi-token prediction block (Q4_K, blk.40) written beside it. The n-gram table sits in the repository's `ngram/` folder under a name of its own, so the model is published converted, in [`prabanta-dev/Qwen4-35B-A3B-GSQ-RCO-JNS`](https://huggingface.co/prabanta-dev/Qwen4-35B-A3B-GSQ-RCO-JNS).
+
+```
+6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e  ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf   (as -00002-of-00002)
+efddf6ea77fe58d413a164954d78eaff8227ce0467bf5a750980a6d9ee5d1be2  qwen4-35b-a3b-gsq-iq3xxs.jns   (gguf2jns)
+26482635847c0c904568fd7c5a4db78d719562116be3a676a5015f1428bca11c  qwen4-35b-a3b-gsq-iq3xxs-mtp.jns   (gguf2jns)
+```
+
+**Qwen4-35B-A3B in UD-IQ1_M** (`qwen4-35b-a3b-iq1m`), a quantization of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0, on its page) made by unsloth: [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), its dynamic UD-IQ1_M in two parts (the experts' gate and up IQ1_M, their down IQ2_XXS), the first part as updated on 7 December 2026 with Qwen's updated multi-token prediction block inside (blk.40). Converted by `gguf2jns` on 11 December 2026, the block written beside it; also in [`prabanta-dev/Qwen4-35B-A3B-UD-IQ1_M-JNS`](https://huggingface.co/prabanta-dev/Qwen4-35B-A3B-UD-IQ1_M-JNS).
+
+```
+0853d8fb30bf39283ae641ace1a882db3525618c7a3e08c0dd56c9d4655810fe  UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf
+419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf
+b619e18bb335b476e30e23ce4d56ff981a38917c018a2c72505883c9a8d01ca3  qwen4-35b-a3b-unsloth-iq1m.jns   (gguf2jns)
+b4f4b5e833d09b40cd89666e808cdabd474534b0f3dc20af8a52241b481374df  qwen4-35b-a3b-unsloth-iq1m-mtp.jns   (gguf2jns)
+```
+
 **Qwen3-30B-A3B**, from [`Qwen/Qwen3-30B-A3B-GGUF`](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF):
 
 ```
@@ -153,7 +226,41 @@ f1b8111d3e49a0238fcaa77ec9ee24eb9805266b5e85bf8e54c12dedb02cf4ff  Qwen3-30B-A3B-
 1e8eb8cbeba7a1a657354d259c5730bb79f6087160a9ca8da901bd08bdbe943f  qwen3-embedding-0.6b-q8.jns   (gguf2jns)
 ```
 
+**Whisper small and large-v3-turbo**, speech to text, from [`openai/whisper-small`](https://huggingface.co/openai/whisper-small) (Apache-2.0) and [`openai/whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) (MIT), for `janas-server --speech-model`. There is no GGUF of them: `hf2jns_whisper` converts OpenAI's safetensors, their matrices kept in half precision as released, so only the converted files are published, in [`prabanta-dev/whisper-small-JNS`](https://huggingface.co/prabanta-dev/whisper-small-JNS) and [`prabanta-dev/whisper-large-v3-turbo-JNS`](https://huggingface.co/prabanta-dev/whisper-large-v3-turbo-JNS) (`janas-get whisper-small`). Converted on 29-30 October 2026 and again on 18 November 2026: the same bytes.
+
+```
+78401176c4abda8124188d429ac777ed79bd7e63b262d4f1f0075066b42b316a  whisper-small.jns            (hf2jns_whisper)
+b2396b2c413af93a471b3f14ff6f0076630cc27f2e8a181cc982ac0d23d91b34  whisper-large-v3-turbo.jns   (hf2jns_whisper)
+```
+
 **Gemma 4: E2B, E4B, 12B and 26B-A4B, and their assistants**, from [`unsloth/gemma-4-E2B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF), [`unsloth/gemma-4-E4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF), [`unsloth/gemma-4-12b-it-GGUF`](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF) and [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF). Each converted in one step, as it is kept here, and each converted twice on 27 September 2026: the same bytes. The assistant, Gemma's drafting model (the `mtp-` file, given to the chat with `--mtp`), converts with `gguf2jns` like the model. The 26B's feed-forwards are widened with zeros to a multiple of 256, which is why its file is larger than its GGUF.
+
+**Thinking Machines Inkling-2-Mini**, from [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) (revision `8078d149286eec7193795413b9e0643da6d11fa1`; the SHA-256 of the GGUF as published there), converted on 24 November 2026 by `gguf2jns` into an 18.3 GB file. Its experts stay NVFP4 as unsloth wrote them, each with its scale for gate and up and one for down; its small projections in BF16 are read as F32 rows. Its licence is Apache 2.0, with Thinking Machines' [Model Acceptable Use Policy](https://thinkingmachines.ai/model-acceptable-use-policy/) (both on [the model's page](https://huggingface.co/thinkingmachines/Inkling-2-Mini)): the converted file is published in [`prabanta-dev/Inkling-2-Mini-JNS`](https://huggingface.co/prabanta-dev/Inkling-2-Mini-JNS) with the licence and that policy named beside it (`janas-get inkling-2-mini`).
+
+```
+78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae  Inkling-2-Mini-UD-Q4_K_M.gguf
+82456e0707c6e02b0a331a014de2fb53e0a6b57dae611116b81207ff9ac11a07  inkling-2-mini-ud-q4km.jns   (gguf2jns)
+```
+
+**NVIDIA Nemotron-3.5-Bolt-74B-A9B (24GB)**, from [`nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF) (SHA-256 of the GGUF as published there, 91d63363...99af75), converted on 28 October 2026 by `gguf2jns` into a 22.0 GB file, and again on 14 November 2026: the same bytes. Its layers without experts (Mamba-2 and attention) get an empty slot, its experts no gate, and the table of experts is as wide as the layer with the most (496), the others' extra slots absent. Its licence is NVIDIA's OpenMDW-1.1 (on the model's page), which lets anyone pass the model on with a copy of the licence and NVIDIA's notices of origin: the converted file is published so, in [`prabanta-dev/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-JNS`](https://huggingface.co/prabanta-dev/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-JNS), with the licence and NVIDIA's model card beside it (`janas-get nemotron-3.5-bolt-74b`).
+
+```
+91d63363e782c8a3d5f4be42816eba8e0d42dd2530bd07a7d0d2dc440599af75  NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf
+5c67c321b7e4dd2397d990bb12cd4ae5cd08db2edd75dbbc71b7aeea139b54c1  nemotron-3.5-bolt-74b-24gb.jns   (gguf2jns)
+```
+
+**DeepSeek-V4-Flash** (284B parameters, 13B active), from DeepSeek's own checkpoint [`deepseek-ai/DeepSeek-V4-Flash`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash) (MIT), converted on 19 November 2026 by `hf2jns_ds4`, which reads the checkpoint from Hugging Face by ranges and checks each shard against the SHA-256 the Hub lists. There is no GGUF of the original weights: the conversion is the only way. It changes the weights in these ways, all of them stated:
+- **The routed experts are the same weights to the bit.** They are FP4 (E2M1) with a power-of-two scale per 32, which is MXFP4: the same codes and scale bytes, the nibbles reordered.
+- **The dense matrices are re-quantized.** These are FP8 E4M3 with a scale per 128 x 128 block, and they become Q8_0 (blocks of 32), from each weight's exact value, as llama.cpp's converter does: a re-quantization.
+- **So are the token embeddings and the output head**, BF16 written as Q8_0.
+- **The other tensors are kept or widened:** the router becomes F32, the norms F32, and the hash layers' token-to-expert tables I32 (from I64); the other BF16 and F32 tensors are kept.
+
+The multi-token prediction block is a file of its own (`hf2jns_ds4 --mtp`), its `e_proj` and `h_proj` side by side as one Q8_0 matrix. Both files are published in [`prabanta-dev/DeepSeek-V4-Flash-JNS`](https://huggingface.co/prabanta-dev/DeepSeek-V4-Flash-JNS) with DeepSeek's licence (`janas-get deepseek-v4-flash`). They have been converted once so far.
+
+```
+37b0d0b9a74820d2f69886b14e663b363605ab0edb2a2249072ee7230223d87a  deepseek-v4-flash.jns       (hf2jns_ds4)
+8d46e88068b98e520b6ccc0f463d8b4cf53597dd16f72d8a5f665cfd92ec765c  deepseek-v4-flash-mtp.jns   (hf2jns_ds4 --mtp)
+```
 
 ```
 740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8  gemma-4-E2B-it-Q4_K_M.gguf
@@ -222,7 +329,7 @@ The same tensors from shards on disk give the same bytes. A private or gated rep
 
 **The converter, always. The weights, only when their licence plainly allows it.** In order:
 
-1. **Models under Apache 2.0, MIT or a similar licence.** Every model Janas supports today is under **Apache 2.0** and none is gated: Qwen3-Next (including Qwen3-Coder-Next), Qwen3.5, Qwen3.6 and Qwen3.8-27B, and Qwen3 MoE — checked on their pages, not in their files. Converted files may be published, and when they are, they carry:
+1. **Models under Apache 2.0, MIT or a similar licence.** Every model Janas supports but two is under **Apache 2.0** or **MIT** (DeepSeek-V4-Flash) and none is gated: Qwen3-Next (including Qwen3-Coder-Next), Qwen3.5, Qwen3.6, Qwen3.8-27B and Qwen4-35B-A3B, PrismML's Ternary-Bonsai-2-27B and 2.5-27B, Qwen3 MoE, Gemma 4 and Thinking Machines' Inkling-2-Mini (whose use Thinking Machines' Model Acceptable Use Policy governs besides: whoever uses it, or offers it to others in a product, answers for keeping to it) — checked on their pages, not in their files. NVIDIA's **Nemotron 3.5 Bolt** is under NVIDIA's **OpenMDW-1.1**, which allows anything with the model as long as a copy of the licence and NVIDIA's notices go with it: its converted file carries both. The other is **Qwen3.8-Flash-Next**, under the **Qwen Community License 1.0** (on [its page](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)): use, copies, changes and redistribution are allowed with its notice, but a product above 100 million monthly users or US$ 20 million a month must show the model's name, and a business offering models as a service or an AI work assistant needs a separate licence from Qwen for commercial use. ISTA-DASLab's GGUF of it says Apache 2.0 in its card; the model's page is the licence. Its converted files are published with that notice: [`prabanta-dev/Qwen3.8-Flash-Next-JNS`](https://huggingface.co/prabanta-dev/Qwen3.8-Flash-Next-JNS) carries the Qwen Community License as the model's repository gives it, and `janas-get qwen3.8-flash-next --from-gguf` converts ISTA's GGUF on your machine instead. Converted files of all of them may be published, and when they are, they carry:
    - a link to the original model and to its licence;
    - the original `LICENSE` and, where there is one, the `NOTICE`;
    - a statement of what was changed (the list above) and which version of the tools did it;

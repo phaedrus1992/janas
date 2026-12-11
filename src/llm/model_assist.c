@@ -25,6 +25,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "common/io_chunk.h"
+#include "common/aligned.h"
+#include "jmath.h"
 #include "matvec.h"
 #include "vmath.h"
 
@@ -113,8 +116,8 @@ void janas_m_assist_free(struct janas_llm_model *m)
         janas_jns_close(&a->j);
     janas_attn_destroy(a->attn);
     janas_attn_destroy(a->attn_swa);
-    free(a->res);
-    free(a->slots);
+    janas_aligned_free(a->res);
+    janas_aligned_free(a->slots);
     free(a->cat);
     free(a->x);
     free(a->xn);
@@ -190,12 +193,12 @@ int janas_m_assist_load(struct janas_llm_model *m, const char *path,
     a->ff = a->j.layers[0].m[JANAS_JNS_GATE].rows;
     a->hd_max = kl > kl_swa ? kl : kl_swa;
     /* the resident tensors, then each layer's feed-forward (its one slot) */
-    a->res = aligned_alloc(4096, h->resident_bytes);
+    a->res = janas_aligned_alloc(4096, h->resident_bytes);
     uint64_t sb = 0;
     for (uint32_t l = 0; l < a->n_layer; l++)
         if (a->j.layers[l].slot_bytes > sb)
             sb = a->j.layers[l].slot_bytes;
-    a->slots = aligned_alloc(4096, sb * a->n_layer);
+    a->slots = janas_aligned_alloc(4096, sb * a->n_layer);
     if (!a->res || !a->slots)
         return fail(err, err_len, path, "out of memory");
     struct {
@@ -212,8 +215,9 @@ int janas_m_assist_load(struct janas_llm_model *m, const char *path,
     }
     for (uint32_t i = 0; i <= a->n_layer; i++)
         for (uint64_t done = 0; done < rd[i].len;) {
-            ssize_t r = pread(a->j.fd, rd[i].dst + done, rd[i].len - done,
-                              (off_t)(rd[i].off + done));
+            ssize_t r =
+                pread(a->j.fd, rd[i].dst + done, janas_io_len(rd[i].len - done),
+                      (off_t)(rd[i].off + done));
             if (r <= 0)
                 return fail(err, err_len, path, "cannot read it");
             done += (uint64_t)r;
@@ -330,7 +334,7 @@ int janas_m_assist_head(struct janas_llm_model *m, uint32_t base)
     const struct janas_assist *a = m->asst;
     return janas_m_init_draft_head(
         m, a->res + (a->embd->offset - a->j.h.resident_offset),
-        a->d / JANAS_QK * janas_qtype_block_size((int)a->embd->type), base);
+        a->d / JANAS_QK * janas_qtype_block_size((int)a->embd->type), base, 0);
 }
 
 /* y = W x, x in Q8_K, on the compute pool */
@@ -360,11 +364,11 @@ static void rope_at(float *cs, float *sn, uint32_t pos, uint32_t n_rot,
                     float base, const float *ff)
 {
     for (uint32_t i = 0; i < n_rot / 2; i++) {
-        float theta = (float)pos * powf(base, -2.0f * (float)i / (float)n_rot);
+        float theta =
+            (float)pos * janas_powf(base, -2.0f * (float)i / (float)n_rot);
         if (ff)
             theta /= ff[i];
-        cs[i] = cosf(theta);
-        sn[i] = sinf(theta);
+        janas_sincosf(theta, &sn[i], &cs[i]);
     }
 }
 
@@ -392,6 +396,7 @@ int janas_m_assist_draft(struct janas_llm_model *m, int32_t token,
     uint32_t dm = m->d_model, d = a->d;
     if (p + 1 >= m->n_ctx || token < 0 || (uint32_t)token >= m->n_vocab)
         return -1;
+    janas_m_gtok_host(m, 0); /* it reads the model's KV cache */
     double t0 = now();
     /* [embedding of the token, as the main model scales it; h] */
     janas_m_embed(m, token, a->cat);
@@ -413,10 +418,10 @@ int janas_m_assist_draft(struct janas_llm_model *m, int32_t token,
                       L->swa ? a->sn_swa : a->sn);
         }
         janas_attn_run(L->swa ? a->attn_swa : a->attn, m->compute, a->q,
-                       m->kcache + m->kv_off[L->slot],
-                       m->kscale + m->ks_off[L->slot],
-                       m->vcache + m->kv_off[L->slot],
-                       m->vscale + m->ks_off[L->slot], 1, p, a->att);
+                       m->cur->kcache + m->kv_off[L->slot],
+                       m->cur->kscale + m->ks_off[L->slot],
+                       m->cur->vcache + m->kv_off[L->slot],
+                       m->cur->vscale + m->ks_off[L->slot], 1, p, a->att);
         janas_q8k_quantize(a->att, a->attq, qd);
         mvt(m, a, L->wo, a->attq, a->xn);
         rms_norm(a->xn, a->xn, adata(a, L->post_attn), d, a->eps);
