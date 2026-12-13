@@ -14,6 +14,20 @@
 
 #include "server/engine.c"
 #include "server/fim.c"
+#include "server/images.c"
+
+/* images.c reads files from the store: none here */
+int srv_files_get(struct srv_files *f, const char *id, struct srv_file *out)
+{
+    (void)f, (void)id, (void)out;
+    return -1;
+}
+
+int srv_files_open_content(struct srv_files *f, const char *id)
+{
+    (void)f, (void)id;
+    return -1;
+}
 #include "server/request.c"
 #include "server/request_opts.c"
 
@@ -62,7 +76,8 @@ static void valid(void)
         "{\"role\":\"assistant\",\"content\":null},"
         "{\"role\":\"developer\",\"content\":\"Italian.\"},"
         "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Ci\"},"
-        "{\"type\":\"text\",\"text\":\"ao\"}]}],"
+        "{\"type\":\"refusal\",\"refusal\":\"a\"},"
+        "{\"type\":\"text\",\"text\":\"o\"}]}],"
         "\"temperature\":0.2,\"top_p\":0.9,\"max_tokens\":50,"
         "\"stop\":[\"END\",\"\"],\"seed\":7,\"stream\":true,"
         "\"stream_options\":{\"include_usage\":true},"
@@ -87,6 +102,35 @@ static void valid(void)
     CHECK(j->n_stop == 1 && !strcmp(j->stop[0], "END"), "stop strings: %d",
           j->n_stop);
     srv_job_release(j);
+
+    /* llama.cpp's sampling, by its server's names; what is left out the
+       model's own (negative) */
+    j = NULL;
+    err = parse(
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
+        "\"repeat_penalty\":1.1,\"repeat_last_n\":-1,"
+        "\"dry_multiplier\":0.8,\"dry_sequence_breakers\":[\"\\n\",\"*\"],"
+        "\"mirostat\":2,\"samplers\":[\"top_k\",\"temperature\"]}",
+        1, &j);
+    CHECK(!err, "llama.cpp's sampling refused: %s", err);
+    if (j) {
+        CHECK(j->p.repeat_penalty > 1.09f && j->p.repeat_penalty < 1.11f &&
+                  j->p.repeat_last_n == 0 && j->p.dry_multiplier > 0.79f &&
+                  j->p.mirostat == 2 &&
+                  !strcmp(j->p.samplers, "top_k;temperature") &&
+                  !strcmp(j->p.dry_breakers, "[\"\\n\",\"*\"]") &&
+                  j->p.temperature < 0 && j->p.top_k < 0,
+              "llama.cpp's sampling not taken: %s %s", j->p.samplers,
+              j->p.dry_breakers);
+        srv_job_release(j);
+    }
+    j = NULL;
+    err = parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],"
+                "\"mirostat\":3}",
+                1, &j);
+    CHECK(err != NULL, "mirostat 3 taken");
+    if (j)
+        srv_job_release(j);
 
     /* max_completion_tokens counts the reasoning too, as OpenAI has it */
     j = NULL;
@@ -176,9 +220,27 @@ static void invalid(void)
         {"{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},"
          "{\"role\":\"assistant\",\"content\":\"b\"}]}",
          1, "invalid_value"},
+        /* a picture part without its picture */
         {"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":"
          "\"image_url\"}]}]}",
+         1, "invalid_value"},
+        /* a picture in the assistant's message */
+        {"{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},"
+         "{\"role\":\"assistant\",\"content\":[{\"type\":\"image_url\","
+         "\"image_url\":{\"url\":\"data:image/png;base64,AA\"}}]},"
+         "{\"role\":\"user\",\"content\":\"b\"}]}",
+         1, "invalid_value"},
+        /* sound: not read */
+        {"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":"
+         "\"input_audio\"}]}]}",
          1, "unsupported_content"},
+        /* a part's text not a string: its length is not the bytes */
+        {"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":"
+         "\"text\",\"text\":[1,2,3,4,5,6,7,8]}]}]}",
+         1, "invalid_value"},
+        {"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":"
+         "\"text\",\"text\":{\"a\":1}}]}]}",
+         1, "invalid_value"},
         {"{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],"
          "\"temperature\":3}",
          1, "invalid_value"},

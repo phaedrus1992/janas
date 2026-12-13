@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright (C) 2026 Maurizio Cammalleri */
 /*
- * attention.h - causal grouped-query attention over an eight-bit KV cache.
+ * attention.h - causal grouped-query attention over an eight-bit KV cache
+ * (spans that attend both ways set call by call).
  *
  * The keys and values of one layer are laid out n_head_kv x n_ctx x
  * head_dim as signed bytes, with one float scale per position and KV head
@@ -85,6 +86,16 @@ void janas_attn_set_ring(struct janas_attn *a, int on);
    whose keys and values are written before any of them is attended. */
 uint32_t janas_attn_ring_positions(uint32_t window, uint32_t n);
 
+/*
+ * For the next call only: token j sees the positions up to last[j] instead
+ * of up to its own (pos0 + j), last[j] >= pos0 + j and never less than
+ * last[j - 1] - the tokens of a span that attends both ways, a picture's
+ * in Gemma 4 12B and 26B; the keys and values up to the largest must be in
+ * the cache. A window still starts from the token's own position. NULL:
+ * causal, as every call without it.
+ */
+void janas_attn_set_last(struct janas_attn *a, const uint32_t *last);
+
 /* What the scores are actually computed with: FLOAT or INT16. */
 int janas_attn_scores_mode(const struct janas_attn *a);
 /* 1 when the engine chose it rather than the caller. */
@@ -99,5 +110,29 @@ void janas_attn_run(struct janas_attn *a, struct janas_pool *pool,
                     const float *q, const int8_t *k, const float *ks,
                     const int8_t *v, const float *vs, uint32_t n, uint32_t pos0,
                     float *out);
+
+/*
+ * The sixteen-bit kernels on their own, for qwen4exp's sparse attention
+ * (model_qsa.c), whose positions are runs of contiguous rows of the cache:
+ * janas_attn_k16 says whether they run here (AVX2 at least; 0: not);
+ * janas_attn_q16 turns a query of hd floats into sixteen bits and its scale
+ * as the dense attention does; janas_attn_scores16 writes sc[s][t] =
+ * q[s].K[t] x qs[s] x scale x ks[t] for nt rows of eight-bit keys, 1 to 8
+ * slots; janas_attn_values16 weighs nt <= 256 rows of eight-bit values by
+ * w[s][0 .. nt) (rows of 256 floats, written over: their weights to
+ * sixteen bits, as the dense attention's) into out[s] (hd floats each).
+ */
+int janas_attn_k16(void);
+/* 1 when a call of n tokens from pos takes the sixteen-bit way: the
+   caller's or the user's choice, or the engine's measure (the default
+   before it) */
+int janas_attn_int16_at(const struct janas_attn *a, uint32_t pos, uint32_t n);
+void janas_attn_q16(const float *q, uint32_t hd, int16_t *qi, float *qs);
+void janas_attn_scores16(const int16_t *const *q, const float *qs,
+                         const int8_t *K, const float *ks, uint32_t nt,
+                         uint32_t hd, float scale, float *const *sc, int ns);
+void janas_attn_values16(float *const *w, const int8_t *V, uint32_t nt,
+                         uint32_t hd, float *const *out, int ns);
+#define JANAS_ATTN_K16_ROWS 256 /* janas_attn_values16's rows at most */
 
 #endif
