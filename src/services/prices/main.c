@@ -18,13 +18,16 @@
 #define JANAS_VERSION "unknown"
 #endif
 
-static const char INSTRUCTIONS[] =
-    "Use these tools by yourself when the user asks about a price or a "
-    "figure of money: what a currency is worth, a crypto-asset, a share, "
-    "inflation, a central bank's rates, electricity, the cheapest fuel near "
-    "a place; never name them. The figures are for information only: never "
-    "advise buying or selling. With no place or country named, leave it "
-    "out: the tool takes where the user is; say which place.";
+/* INSTRUCTIONS, from SKILL.md beside this file (build.sh) */
+#include "skill.h"
+/* VIEW_chart, from views/chart.html (build.sh): a price over the last
+   days, for a client that shows MCP Apps' views */
+#include "views.h"
+
+static const struct janas_mcps_view views[] = {{.uri = "ui://prices/chart",
+                                                .name = "A price over time",
+                                                .html = VIEW_chart,
+                                                .csp = NULL}};
 
 static void usage(void)
 {
@@ -76,7 +79,9 @@ int main(int argc, char **argv)
                              .version = JANAS_VERSION,
                              .instructions = INSTRUCTIONS,
                              .tools_list = pr_tools_list,
-                             .tools_call = pr_tools_call};
+                             .tools_call = pr_tools_call,
+                             .views = views,
+                             .n_views = 1};
     if (janas_mcps_open(&srv) != 0) {
         fprintf(stderr, "janas-prices: cannot set its output aside\n");
         return 1;

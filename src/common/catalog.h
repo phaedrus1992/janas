@@ -16,9 +16,12 @@
 /* how the model's multi-token prediction file is made, if it has one */
 enum janas_model_extra {
     JANAS_EXTRA_NONE,
-    JANAS_EXTRA_GGUF,  /* a GGUF of its own (Gemma 4's assistant), gguf2jns */
-    JANAS_EXTRA_HF2JNS /* the block of the original checkpoint, hf2jns_mtp hf:
-                        */
+    JANAS_EXTRA_GGUF,   /* a GGUF of its own (Gemma 4's assistant), gguf2jns */
+    JANAS_EXTRA_HF2JNS, /* the block of the original checkpoint, hf2jns_mtp
+                           hf: */
+    JANAS_EXTRA_BLOCK   /* a GGUF of the block alone (unsloth's of
+                           Qwen3.8-Flash-Next), perhaps from another
+                           repository, copied by hf2jns_mtp */
 };
 
 struct janas_model_entry {
@@ -39,12 +42,19 @@ struct janas_model_entry {
                              there are no planes) */
     const char *jns_sha;  /* what jns_planes writes, NULL: one step */
     enum janas_model_extra extra;
-    const char *extra_src;     /* GGUF file of repo, or hf:repo[@rev] */
-    const char *extra_src_sha; /* of that GGUF (JANAS_EXTRA_GGUF) */
+    const char *extra_src; /* GGUF file of repo (of extra_repo, if
+                              given), or hf:repo[@rev] */
+    const char *extra_repo;
+    const char *extra_src_sha; /* of that GGUF (JANAS_EXTRA_GGUF, _BLOCK) */
     const char *extra_out;
     const char *extra_sha;
     int ram_gb;        /* the smallest machine it is meant for */
+    int panels;        /* 1: converted with gguf2jns --panels (PTQ1_0's
+                          products as PTQ1_P) */
     int not_chat;      /* 1: not a chat model (embeddings) */
+    int speech;        /* 1: speech to text (Whisper), for the server's
+                          --speech-model; converted from safetensors, so
+                          only its JNS is downloaded */
     int test_only;     /* 1: for testing the engine, not for chatting: left
                           out of janas-chat's list, opened by name with a
                           word of warning */
@@ -70,5 +80,31 @@ int janas_models_dir(char *buf, size_t len);
 
 /* Makes dir and its parents (mode 0755). 0 if it is there afterwards. */
 int janas_mkdirs(const char *dir);
+
+/*
+ * The GGUF or the converted file (discussion #89): the engine opens either
+ * with the same answers. A model whose GGUF, beside the margin the engine
+ * leaves to the system (a fifth of the memory, 2 GiB at least) and 2 GiB
+ * for its context, fits in this machine's memory is held whole either way:
+ * then the user is asked which to keep (janas_catalog_choice_text). Where
+ * it does not, the converted file: its experts read in one piece, and the
+ * down matrix in bit planes that a machine short of memory reads at fewer
+ * bits. 1 when the GGUF is a choice for this machine (it fits, and the
+ * catalog names it), 0 when not.
+ */
+int janas_catalog_gguf_fits(const struct janas_model_entry *m);
+/* Whether the catalog names a GGUF the model can be kept as: then the
+   user is asked, wherever it fits (with the converted file recommended
+   where it does not). */
+int janas_catalog_has_gguf(const struct janas_model_entry *m);
+/* The text asking it (lines ending in a newline), for a terminal or a
+   page: the two choices, 1 the converted file, 2 the GGUF; worded by
+   whether the model fits in memory. */
+void janas_catalog_choice_text(const struct janas_model_entry *m, char *out,
+                               size_t len);
+/* The model's file in dir, the converted one or the GGUF's first part,
+   into path: 1 the converted, 2 the GGUF, 0 neither. */
+int janas_catalog_here(const struct janas_model_entry *m, const char *dir,
+                       char *path, size_t len);
 
 #endif

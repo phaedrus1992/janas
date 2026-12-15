@@ -3,7 +3,8 @@
 /*
  * hf2jns_mtp.c - the multi-token prediction (MTP) block of Qwen3-Next, or of
  * a dense Qwen3.5, from the original safetensors checkpoint into a one-layer
- * JNS file.
+ * JNS file; or the block of a GGUF draft head (unsloth's MTP files of
+ * Qwen3.8-Flash-Next, qwen4exp), copied as it is.
  *
  * GGUF conversions of these models drop the MTP block; the checkpoint keeps
  * it under mtp.* (bf16). This tool quantizes the matrices to Q4_K with
@@ -26,13 +27,22 @@
  *
  * Usage: hf2jns_mtp <main.jns> <shard.safetensors>... <out.jns>
  *        hf2jns_mtp <main.jns> hf:<owner>/<repo>[@revision] <out.jns>
+ *        hf2jns_mtp <main.jns> <head.gguf> <out.jns>
  * The block may be spread over several shards: give every one that has a
  * part of it (or one file holding just the block's tensors). With hf: the
  * block's tensors alone are read from the repository on Hugging Face, with
  * range requests - Qwen3.5-9B's 487 MB instead of its 14 GB of shards -
  * into <out.jns>.mtp.safetensors, deleted once converted.
+ *
+ * A GGUF head holds the block as its last one (block_count less
+ * nextn_predict_layers, the trunk's blocks absent): its tensors are copied
+ * in their types, its token embeddings and output head left out - the
+ * engine takes the main model's, as the head's "shared" files do. That
+ * part, and the writer of the file, are in mtp_block.h, which gguf2jns
+ * shares to write the block a whole model's GGUF keeps as its last.
  */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,8 +52,11 @@
 
 #include "common/hf_fetch.h"
 #include "common/pool.h"
+#include "llm/gguf.h"
 #include "llm/jns.h"
 #include "llm/quant.h"
+
+#include "mtp_block.h"
 
 #define MATRIX_ALIGN 256
 
@@ -54,9 +67,7 @@ static uint64_t align_up(uint64_t x, uint64_t a)
 
 static _Noreturn void die(const char *msg, const char *arg)
 {
-    fprintf(stderr, "hf2jns_mtp: %s%s%s\n", msg, arg ? ": " : "",
-            arg ? arg : "");
-    exit(1);
+    mtp_die(msg, arg);
 }
 
 /* ---- safetensors: an 8-byte header length, a JSON header, the data ---- */
@@ -64,7 +75,7 @@ static _Noreturn void die(const char *msg, const char *arg)
 struct st_file {
     FILE *f;
     char *json;
-    uint64_t data_start;
+    uint64_t data_start, size; /* size: of the file */
 };
 
 struct st_tensor {
@@ -84,6 +95,9 @@ static void st_open(struct st_file *s, const char *path)
         die("cannot read the header of", path);
     s->json[n] = 0;
     s->data_start = 8 + n;
+    if (fseeko(s->f, 0, SEEK_END) != 0 || ftello(s->f) < (off_t)s->data_start)
+        die("cannot read", path);
+    s->size = (uint64_t)ftello(s->f);
 }
 
 /* Parses the entry of one tensor: {"dtype":"BF16","shape":[..],
@@ -106,22 +120,36 @@ static int st_find(const struct st_file *s, const char *name,
     if (!dt || !sh || !of || dt > end || sh > end || of > end ||
         !strstr(dt, "\"BF16\"") || strstr(dt, "\"BF16\"") > end)
         return -1;
+    /* what the file says is input: every field inside the entry, a shape
+       of one to four numbers, the data inside the file */
     sh = strchr(sh, '[');
+    of = strchr(of, '[');
+    if (!sh || !of || sh > end || of > end)
+        return -1;
     t->dims = 0;
-    for (const char *q = sh + 1; *q && *q != ']' && t->dims < 4;) {
+    const char *q = sh + 1;
+    while (*q == ' ')
+        q++;
+    while (*q >= '0' && *q <= '9' && t->dims < 4) {
         t->shape[t->dims++] = strtoull(q, (char **)&q, 10);
         while (*q == ',' || *q == ' ')
             q++;
     }
-    of = strchr(of, '[');
-    char *q;
-    t->begin = strtoull(of + 1, &q, 10);
-    while (*q == ',' || *q == ' ')
-        q++;
-    t->end = strtoull(q, NULL, 10);
+    if (*q != ']' || t->dims == 0)
+        return -1;
+    char *r;
+    t->begin = strtoull(of + 1, &r, 10);
+    while (*r == ',' || *r == ' ')
+        r++;
+    t->end = strtoull(r, NULL, 10);
     uint64_t count = 1;
     for (int i = 0; i < t->dims; i++)
-        count *= t->shape[i];
+        if (t->shape[i] == 0 ||
+            __builtin_mul_overflow(count, t->shape[i], &count))
+            return -1;
+    if (count > UINT64_MAX / 2 || t->end < t->begin ||
+        t->end > s->size - s->data_start)
+        return -1;
     return t->end - t->begin == 2 * count ? 0 : -1;
 }
 
@@ -155,17 +183,6 @@ static float *st_load(const char *name, uint64_t *n, struct st_tensor *t)
 /* ---- tensors of the output ---- */
 
 enum { T_F32 = 0, T_F16 = 1, T_Q4K = JANAS_Q4_K };
-
-struct out_tensor {
-    char name[64];
-    uint32_t type, n_dims;
-    uint64_t dims[4];
-    uint8_t *data;
-    uint64_t bytes, offset;
-};
-
-static struct out_tensor outs[64];
-static int n_outs;
 
 /* Rows x cols matrix to Q4_K, rows split over the pool. */
 struct quant_job {
@@ -204,6 +221,10 @@ static void add(struct janas_pool *pool, const char *src, const char *dst,
     struct st_tensor t;
     uint64_t n;
     float *x = st_load(src, &n, &t);
+    if (t.dims > 2)
+        die("a tensor of more than two dimensions", src);
+    if (n_outs == (int)(sizeof(outs) / sizeof(outs[0])))
+        die("too many tensors in the block", src);
     struct out_tensor *o = &outs[n_outs++];
     snprintf(o->name, sizeof(o->name), "%s", dst);
     o->type = kind;
@@ -216,6 +237,8 @@ static void add(struct janas_pool *pool, const char *src, const char *dst,
         o->data = to_q4k(pool, x, o->dims[1], o->dims[0], &o->bytes);
     } else if (kind == T_F16) {
         uint16_t *h = malloc(n * 2);
+        if (!h)
+            die("out of memory", NULL);
         for (uint64_t i = 0; i < n; i++)
             h[i] = janas_fp32_to_fp16(x[i]);
         o->data = (uint8_t *)h;
@@ -225,6 +248,8 @@ static void add(struct janas_pool *pool, const char *src, const char *dst,
             for (uint64_t i = 0; i < n; i++)
                 x[i] += 1.0f;
         o->data = malloc(n * 4);
+        if (!o->data)
+            die("out of memory", NULL);
         memcpy(o->data, x, n * 4);
         o->bytes = n * 4;
     }
@@ -252,47 +277,21 @@ static int shape_of(const char *name, struct st_tensor *t)
     return 0;
 }
 
-int main(int argc, char **argv)
-{
-    if (argc < 4 || argc - 3 > (int)(sizeof(shards) / sizeof(shards[0]))) {
-        fprintf(stderr, "usage: hf2jns_mtp <main.jns> <shard.safetensors>... "
-                        "<out.jns>\n");
-        return 2;
-    }
-    const char *out_path = argv[argc - 1];
-    struct janas_jns main_j;
-    char err[256];
-    if (janas_jns_open(argv[1], &main_j, err, sizeof(err)) != 0)
-        die(err, argv[1]);
-    char fetched[4096] = "";
-    for (int i = 2; i < argc - 1; i++) {
-        if (strncmp(argv[i], "hf:", 3) == 0) {
-            if (*fetched)
-                die("one hf: repository at a time", argv[i]);
-            char repo[512], *rev;
-            snprintf(repo, sizeof(repo), "%s", argv[i] + 3);
-            if ((rev = strchr(repo, '@')))
-                *rev++ = 0;
-            snprintf(fetched, sizeof(fetched), "%s.mtp.safetensors", out_path);
-            if (janas_hf_fetch_tensors(repo, rev, "mtp.", fetched, err,
-                                       sizeof(err)) < 0) {
-                remove(fetched);
-                die(err, NULL);
-            }
-            st_open(&shards[n_shards++], fetched);
-        } else {
-            st_open(&shards[n_shards++], argv[i]);
-        }
-    }
-    /* a dense model is one expert a layer with no router (gguf2jns) */
-    const uint32_t n_exp = (uint32_t)main_j.h.n_expert;
-    const int dense = n_exp == 1;
-    int cpus[64], nt = 12;
-    for (int i = 0; i < nt; i++)
-        cpus[i] = i;
-    struct janas_pool *pool = janas_pool_create(nt, cpus);
+/* ---- a safetensors checkpoint: quantized here ---- */
 
-    const char *L = "mtp.layers.0.";
+static struct janas_pool *ckpt_pool;
+static int ckpt_dense;
+static const char *const ckpt_parts[3] = {"gate_proj", "up_proj", "down_proj"};
+#define CKPT_LAYER "mtp.layers.0."
+
+static void ckpt_collect(const struct janas_jns *main_j,
+                         struct janas_jns_layer *ly)
+{
+    /* a dense model is one expert a layer with no router (gguf2jns) */
+    const uint32_t n_exp = (uint32_t)main_j->h.n_expert;
+    const int dense = ckpt_dense = n_exp == 1;
+    struct janas_pool *pool = ckpt_pool;
+    const char *L = CKPT_LAYER;
     char a[160];
 #define SRC(x) (snprintf(a, sizeof(a), "%s%s", L, x), a)
     add(pool, SRC("input_layernorm.weight"), "blk.0.attn_norm.weight", T_F32,
@@ -328,13 +327,11 @@ int main(int argc, char **argv)
     /* expert slot: gate, up, down in Q4_K, shaped as the checkpoint's first
        expert (Qwen3-Next: 512 x 2048, 512 x 2048, 2048 x 512), or as its
        dense feed-forward */
-    struct janas_jns_layer ly = {0};
     uint64_t off = 0;
-    const char *parts[3] = {"gate_proj", "up_proj", "down_proj"};
     uint32_t rows[3], cols[3];
     for (int p = 0; p < 3; p++) {
         char nm[160];
-        slot_name(nm, sizeof(nm), L, dense, 0, parts[p]);
+        slot_name(nm, sizeof(nm), L, dense, 0, ckpt_parts[p]);
         struct st_tensor t;
         if (n_shards == 0 || !shape_of(nm, &t) || t.dims != 2)
             die("feed-forward matrix missing or not 2-D", nm);
@@ -343,138 +340,97 @@ int main(int argc, char **argv)
     }
     for (int p = 0; p < 3; p++) {
         off = align_up(off, MATRIX_ALIGN);
-        ly.m[p] = (struct janas_jns_matrix){
+        ly->m[p] = (struct janas_jns_matrix){
             .type = JANAS_Q4_K,
             .rows = rows[p],
             .cols = cols[p],
             .offset = off,
             .bytes = (uint64_t)rows[p] * cols[p] / JANAS_QK *
                      sizeof(struct janas_block_q4k)};
-        off += ly.m[p].bytes;
+        off += ly->m[p].bytes;
     }
-    ly.slot_bytes = align_up(off, JANAS_JNS_ALIGN);
+    ly->slot_bytes = align_up(off, JANAS_JNS_ALIGN);
     /* no bit planes: the three levels of a version 3 slot are all of it
        (left at zero, the file was refused: issue #6) */
     for (int i = 0; i < 3; i++)
-        ly.level_bytes[i] = ly.slot_bytes;
+        ly->level_bytes[i] = ly->slot_bytes;
+#undef SRC
+}
 
-    /* layout, as tools/gguf2jns.c */
-    uint64_t A = JANAS_JNS_ALIGN, layer_table = A;
-    uint64_t expert_table = layer_table + sizeof(struct janas_jns_layer);
-    uint64_t expert_sums = expert_table + 8 * (uint64_t)n_exp;
-    uint64_t tensor_dir = expert_sums + 8 * (uint64_t)n_exp;
-    uint64_t meta_off = align_up(
-        tensor_dir + sizeof(struct janas_jns_tensor) * (uint64_t)n_outs, A);
-    uint64_t meta_bytes = main_j.h.metadata_bytes;
-    uint64_t resident_off = align_up(meta_off + meta_bytes, A), pos;
-    pos = resident_off;
-    for (int i = 0; i < n_outs; i++) {
-        outs[i].offset = pos;
-        pos = align_up(pos + outs[i].bytes, A);
+/* expert e's slot, quantized from the checkpoint */
+static void ckpt_slot(const struct janas_jns_layer *ly, uint32_t e,
+                      uint8_t *slot)
+{
+    for (int p = 0; p < 3; p++) {
+        char nm[160];
+        slot_name(nm, sizeof(nm), CKPT_LAYER, ckpt_dense, e, ckpt_parts[p]);
+        struct st_tensor t;
+        uint64_t n, bytes;
+        float *x = st_load(nm, &n, &t);
+        if (t.dims != 2 || t.shape[0] != ly->m[p].rows ||
+            t.shape[1] != ly->m[p].cols)
+            die("unexpected expert shape", nm);
+        uint8_t *q = to_q4k(ckpt_pool, x, ly->m[p].rows, ly->m[p].cols, &bytes);
+        memcpy(slot + ly->m[p].offset, q, bytes);
+        free(q);
+        free(x);
     }
-    uint64_t resident_bytes = pos - resident_off, experts_off = pos;
-    uint64_t *slot_off = calloc(n_exp, 8), *sums = calloc(n_exp, 8);
-    if (!slot_off || !sums)
-        die("out of memory", NULL);
-    for (uint32_t e = 0; e < n_exp; e++) {
-        slot_off[e] = pos;
-        pos += ly.slot_bytes;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 4 || argc - 3 > (int)(sizeof(shards) / sizeof(shards[0]))) {
+        fprintf(stderr, "usage: hf2jns_mtp <main.jns> <shard.safetensors>... "
+                        "<out.jns>\n"
+                        "       hf2jns_mtp <main.jns> <head.gguf> <out.jns>\n");
+        return 2;
     }
-    uint64_t file_bytes = pos;
-
-    FILE *out = fopen(out_path, "w+b");
-    if (!out || ftruncate(fileno(out), (off_t)file_bytes))
-        die("cannot create", out_path);
-    for (int i = 0; i < n_outs; i++)
-        if (fseeko(out, (off_t)outs[i].offset, 0) ||
-            fwrite(outs[i].data, 1, outs[i].bytes, out) != outs[i].bytes)
-            die("write failed", out_path);
-
-    /* experts, one slot each, with the CRC-32 of the whole slot */
-    uint8_t *slot = calloc(1, ly.slot_bytes);
-    for (uint32_t e = 0; e < n_exp; e++) {
-        memset(slot, 0, ly.slot_bytes);
-        for (int p = 0; p < 3; p++) {
-            char nm[160];
-            slot_name(nm, sizeof(nm), L, dense, e, parts[p]);
-            struct st_tensor t;
-            uint64_t n, bytes;
-            float *x = st_load(nm, &n, &t);
-            if (t.dims != 2 || t.shape[0] != rows[p] || t.shape[1] != cols[p])
-                die("unexpected expert shape", nm);
-            uint8_t *q = to_q4k(pool, x, rows[p], cols[p], &bytes);
-            memcpy(slot + ly.m[p].offset, q, bytes);
-            free(q);
-            free(x);
+    mtp_prog = "hf2jns_mtp";
+    const char *out_path = argv[argc - 1];
+    struct janas_jns main_j;
+    char err[256];
+    if (janas_jns_open(argv[1], &main_j, err, sizeof(err)) != 0)
+        die(err, argv[1]);
+    size_t la = strlen(argv[2]);
+    int gguf = argc == 4 && la > 5 && !strcmp(argv[2] + la - 5, ".gguf");
+    char fetched[4096] = "";
+    struct janas_jns_layer ly = {0};
+    struct janas_pool *pool = NULL;
+    if (gguf) {
+        mtp_gguf_collect(&main_j, (const char *const[]){argv[2]}, 1, &ly);
+    } else {
+        for (int i = 2; i < argc - 1; i++) {
+            if (strncmp(argv[i], "hf:", 3) == 0) {
+                if (*fetched)
+                    die("one hf: repository at a time", argv[i]);
+                char repo[512], *rev;
+                snprintf(repo, sizeof(repo), "%s", argv[i] + 3);
+                if ((rev = strchr(repo, '@')))
+                    *rev++ = 0;
+                snprintf(fetched, sizeof(fetched), "%s.mtp.safetensors",
+                         out_path);
+                if (janas_hf_fetch_tensors(repo, rev, "mtp.", fetched, err,
+                                           sizeof(err)) < 0) {
+                    remove(fetched);
+                    die(err, NULL);
+                }
+                st_open(&shards[n_shards++], fetched);
+            } else {
+                st_open(&shards[n_shards++], argv[i]);
+            }
         }
-        sums[e] = janas_crc32(0, slot, ly.slot_bytes);
-        if (fseeko(out, (off_t)slot_off[e], 0) ||
-            fwrite(slot, 1, ly.slot_bytes, out) != ly.slot_bytes)
-            die("write failed", out_path);
-        if ((e + 1) % 64 == 0)
-            printf("  experts %u/%u\n", e + 1, n_exp);
+        int cpus[64], nt = 12;
+        for (int i = 0; i < nt; i++)
+            cpus[i] = i;
+        pool = ckpt_pool = janas_pool_create(nt, cpus);
+        ckpt_collect(&main_j, &ly);
     }
-    free(slot);
 
-    /* tables, in file order, and their checksum */
-    uint64_t tbl_len =
-        tensor_dir + sizeof(struct janas_jns_tensor) * n_outs - layer_table;
-    uint8_t *tbl = calloc(1, tbl_len);
-    memcpy(tbl, &ly, sizeof(ly));
-    memcpy(tbl + (expert_table - layer_table), slot_off, 8 * (size_t)n_exp);
-    memcpy(tbl + (expert_sums - layer_table), sums, 8 * (size_t)n_exp);
-    for (int i = 0; i < n_outs; i++) {
-        struct janas_jns_tensor t = {0};
-        memcpy(t.name, outs[i].name, sizeof(t.name));
-        t.type = outs[i].type;
-        t.n_dims = outs[i].n_dims;
-        memcpy(t.dims, outs[i].dims, sizeof(t.dims));
-        t.offset = outs[i].offset;
-        t.bytes = outs[i].bytes;
-        memcpy(tbl + (tensor_dir - layer_table) + i * sizeof(t), &t, sizeof(t));
-    }
-    fseeko(out, (off_t)layer_table, 0);
-    fwrite(tbl, 1, tbl_len, out);
-    fseeko(out, (off_t)meta_off, 0);
-    fwrite(main_j.metadata, 1, meta_bytes, out);
-
-    struct janas_jns_header h = {0};
-    memcpy(h.magic, JANAS_JNS_MAGIC, 8);
-    h.version = JANAS_JNS_VERSION;
-    h.header_bytes = JANAS_JNS_ALIGN;
-    h.file_bytes = file_bytes;
-    memcpy(h.arch, main_j.h.arch, sizeof(h.arch));
-    h.n_layer = 1;
-    h.n_expert = n_exp;
-    h.n_expert_used = main_j.h.n_expert_used;
-    h.d_model = main_j.h.d_model;
-    h.layer_table_offset = layer_table;
-    h.expert_table_offset = expert_table;
-    h.expert_sums_offset = expert_sums;
-    h.tensor_dir_offset = tensor_dir;
-    h.n_tensor = (uint64_t)n_outs;
-    h.metadata_offset = meta_off;
-    h.metadata_bytes = meta_bytes;
-    h.resident_offset = resident_off;
-    h.resident_bytes = resident_bytes;
-    h.experts_offset = experts_off;
-    h.experts_bytes = file_bytes - experts_off;
-    h.tables_checksum = janas_fnv1a(tbl, tbl_len, JANAS_FNV_INIT);
-    h.metadata_checksum = janas_crc32(0, main_j.metadata, meta_bytes);
-    h.header_checksum = janas_fnv1a(&h, sizeof(h), JANAS_FNV_INIT);
-    fseeko(out, 0, 0);
-    fwrite(&h, 1, sizeof(h), out);
-    if (fclose(out) != 0)
-        die("write failed", out_path);
-    printf("written %s: %.2f GB (resident %.1f MB, experts %.1f MB)\n",
-           out_path, file_bytes / 1e9, resident_bytes / 1e6,
-           (file_bytes - experts_off) / 1e6);
-    free(tbl);
-    free(slot_off);
-    free(sums);
-    for (int i = 0; i < n_outs; i++)
-        free(outs[i].data);
-    janas_pool_destroy(pool);
+    mtp_write(&main_j, &ly, gguf ? mtp_gguf_slot : ckpt_slot, out_path);
+    if (pool)
+        janas_pool_destroy(pool);
+    if (gguf)
+        mtp_gguf_close();
     janas_jns_close(&main_j);
     if (*fetched)
         remove(fetched);
