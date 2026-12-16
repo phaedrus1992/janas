@@ -53,6 +53,11 @@ struct janas_gen_options {
     /* OpenAI's penalties, over the tokens generated since the last
        janas_llm_session_mark */
     float presence_penalty, frequency_penalty;
+    /* llama.cpp's chain (sample.h: repetition penalty, DRY, typical...),
+       and DRY's breakers: for each token of the vocabulary, 1 when its
+       text holds one (NULL: none), kept by the caller while in use */
+    struct janas_sample_more more;
+    const uint8_t *breakers;
     /* the log-probability of every generated token, and that many of the
        most likely alternatives (janas_llm_session_logprob) */
     int logprobs, top_logprobs;
@@ -112,6 +117,13 @@ int janas_llm_session_slide(struct janas_llm_session *s, uint32_t keep,
                             uint32_t drop);
 void janas_llm_session_destroy(struct janas_llm_session *s);
 
+/* The sampling temperature from the next token on (t >= 0), the random
+   sequence going on; the one before. t < 0 only asks. */
+float janas_llm_session_temperature(struct janas_llm_session *s, float t);
+/* The sampler's place in its random sequence; set (not NULL) puts it
+   there */
+uint64_t janas_llm_session_rng(struct janas_llm_session *s,
+                               const uint64_t *set);
 /* New sampling and speculation settings, from the next pass on. The seed
    restarts the random sequence. Returns 0 or -1 (invalid options). */
 int janas_llm_session_set_options(struct janas_llm_session *s,
@@ -138,6 +150,30 @@ int janas_llm_session_prefill_step(struct janas_llm_session *s);
  * context is full, -1 on error (or an empty sequence).
  */
 int janas_llm_session_next(struct janas_llm_session *s, int32_t *token);
+
+/*
+ * Several conversations on one model (A1): a session runs on a sequence of
+ * its own (janas_llm_model_seq_new; NULL, the default: the model's own),
+ * and janas_llm_sessions_step moves n sessions on together, every weight
+ * read once for all of them: each one's next block of prompt or its next
+ * token in one pass (janas_llm_model_forward_parts), each token drawn by
+ * its own sampler. tokens[i] and status[i] are as janas_llm_session_next
+ * gives them, but status 2: the session read part of its prompt and has no
+ * token yet. The tokens are those each session would write alone; without
+ * drafts, and a session that went through such a step drafts with its MTP
+ * block no more until it starts again (its block's rows were not run).
+ * Returns 0, or -1 (the model takes no several sequences, an error).
+ */
+void janas_llm_session_set_seq(struct janas_llm_session *s,
+                               struct janas_seq *seq);
+int janas_llm_sessions_step(struct janas_llm_session **ss, int n,
+                            int32_t *tokens, int *status);
+/* The same, the tokens left where janas_llm_session_next hands them back
+   (and a block of prompt read where janas_llm_session_prefill_step counts
+   it): for the chats (api_reply.c), which then take each one's piece as
+   they would alone. status[i] 0: a token waits, 1, 2, -1 as above. */
+int janas_llm_sessions_advance(struct janas_llm_session **ss, int n,
+                               int *status);
 
 /* Tokens of the sequence the model has computed. */
 uint32_t janas_llm_session_computed(const struct janas_llm_session *s);
@@ -166,6 +202,11 @@ int janas_llm_session_truncate(struct janas_llm_session *s, uint32_t n);
  */
 int janas_llm_session_bias(struct janas_llm_session *s, const int32_t *ids,
                            const float *bias, uint32_t n);
+/* The tokens this session's replies may have (n = 0: all of them), the
+   model's head restricted to them while this session runs; -1 if the head
+   cannot be (janas_llm_model_set_vocab) */
+int janas_llm_session_vocab(struct janas_llm_session *s, const int32_t *ids,
+                            uint32_t n);
 void janas_llm_session_filter(struct janas_llm_session *s,
                               const struct janas_sample_filter *f);
 void janas_llm_session_mark(struct janas_llm_session *s);
@@ -181,6 +222,22 @@ int janas_llm_session_logprob(const struct janas_llm_session *s, uint32_t pos,
 
 /* Back to an empty sequence. */
 void janas_llm_session_reset(struct janas_llm_session *s);
+
+/*
+ * A checkpoint wanted at position pos of the prompt appended (past what is
+ * computed, before its end): its reading stops there for a call, and the
+ * model's state is taken (janas_llm_model_checkpoint), so that a later
+ * truncate to a position past it can go back there where the model could
+ * not go back by itself - a recurrent state, a ring written over - and
+ * read on from it rather than from the start. The last eight are kept (a
+ * template that rewrites every turn since the last question needs the
+ * oldest of them); one goes with a truncate before it, all with a slide, a
+ * restore, a reset. 0, or -1 when
+ * pos is not in what is left to read; 0 and nothing done for a model that
+ * goes back without one.
+ */
+int janas_llm_session_want_checkpoint(struct janas_llm_session *s,
+                                      uint32_t pos);
 
 /*
  * A copy of the sequence and of what the model has computed of it, so that
