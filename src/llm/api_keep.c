@@ -181,7 +181,9 @@ uint32_t janas_api_keep_system(janas_llm_chat *c, uint32_t from)
         sys < KEEP_MIN || from >= sys || sys >= c->n_ids ||
         janas_llm_session_append(c->s, c->ids + from, sys - from) != 0)
         return from;
+    double t0 = janas_api_now();
     if (janas_llm_session_prefill(c->s) == 0) {
+        janas_api_pf_note(c, sys - from, janas_api_now() - t0);
         keep_current(c, 1);
         evict(c);
     }
@@ -225,16 +227,9 @@ void janas_api_keep_prefix(janas_llm_chat *c)
 
 void janas_api_keep_free(janas_llm_chat *c)
 {
-    /* with a disk, what is kept goes there, and the conversation too */
-    if (c->disk_dir) {
-        struct janas_llm_saved *cur = janas_llm_session_save(c->s);
-        if (cur) {
-            janas_api_disk_put(c, cur, 0);
-            janas_llm_saved_free(cur);
-        }
-        for (int32_t i = 0; i < c->n_kept; i++)
-            janas_api_disk_put(c, c->kept[i].sv, c->kept[i].prefix);
-    }
+    /* with a disk, what is kept goes there, and the conversation too, where
+       it pays (api_keep_disk.c) */
+    janas_llm_chat_keep_disk_flush(c);
     while (c->n_kept > 0)
         drop(c, c->n_kept - 1);
     free(c->kept);
@@ -284,4 +279,52 @@ int32_t janas_llm_chat_kept(const janas_llm_chat *c, int32_t *n,
     if (bytes)
         *bytes = c->kept_bytes;
     return JANAS_LLM_OK;
+}
+
+int32_t janas_llm_chat_hold_input(janas_llm_chat *c)
+{
+    if (!c || !c->replying || c->stats.stage != JANAS_LLM_STAGE_INPUT)
+        return janas_api_fail(JANAS_LLM_EINVAL, "no prompt being read");
+    c->hold_input = 1;
+    return JANAS_LLM_OK;
+}
+
+/*
+ * What src has computed, into dst's sequence: the copy the conversations
+ * kept are made of (janas_llm_session_save), put in place at once. On a
+ * model with a recurrent state the prompt src kept when it read it is
+ * taken where src has gone past it: from there dst can still read the
+ * prompt's last token.
+ */
+int32_t janas_llm_chat_copy(janas_llm_chat *dst, janas_llm_chat *src)
+{
+    if (!dst || !src || dst == src || dst->llm != src->llm)
+        return janas_api_fail(JANAS_LLM_EINVAL, "two chats of one model");
+    const int32_t *h;
+    uint32_t hn = janas_llm_session_tokens(src->s, &h);
+    uint32_t src_kv = janas_llm_session_computed(src->s);
+    const struct janas_llm_saved *use = NULL;
+    uint32_t use_kv = 0;
+    if (janas_llm_model_recurrent(src->llm->m))
+        for (int32_t i = 0; i < src->n_kept; i++) {
+            const int32_t *t;
+            uint32_t n_kv,
+                n = janas_llm_saved_tokens(src->kept[i].sv, &t, &n_kv);
+            if (n <= hn && n_kv > use_kv && n_kv < src_kv &&
+                memcmp(t, h, n * sizeof(*t)) == 0) {
+                use = src->kept[i].sv;
+                use_kv = n_kv;
+            }
+        }
+    struct janas_llm_saved *sv = NULL;
+    if (!use) {
+        sv = janas_llm_session_save(src->s);
+        if (!sv)
+            return janas_api_fail(JANAS_LLM_EFAIL, "nothing computed to copy");
+        use = sv;
+    }
+    int r = janas_llm_session_restore(dst->s, use);
+    janas_llm_saved_free(sv);
+    return r == 0 ? JANAS_LLM_OK
+                  : janas_api_fail(JANAS_LLM_EFAIL, "the copy did not fit");
 }
