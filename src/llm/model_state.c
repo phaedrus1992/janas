@@ -11,12 +11,20 @@
  * stands exactly there; otherwise - a draft was partly rejected, and the
  * model reaches position n by replaying the accepted tokens of its log -
  * both buffers and the log are kept as they are.
+ *
+ * qwen4exp adds what its n-gram embeddings read back (the conv's inputs and
+ * the tokens of the positions its history reaches, out of their rings) and
+ * its sparse attention's raw keys for positions 0 .. n - 1; the blocks'
+ * pooled keys are made again from them.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "model_impl.h"
+
+#include "expert_cache.h"
+#include "kv_format.h"
 
 struct janas_llm_state {
     uint32_t n;       /* positions 0 .. n - 1 */
@@ -35,12 +43,84 @@ struct janas_llm_state {
     float *log_mixed, *log_beta, *log_decay;
     int base;
     uint32_t base_pos, log_n;
+    /* qwen4exp: the n-gram rings' last ng_n positions before n, and the
+       indexer's raw keys (n_attn x n x ix_dim, f16) */
+    uint32_t ng_n;
+    int32_t *ng_tok;
+    float *ng_hist;
+    uint16_t *ix;
     size_t bytes;
+    /* a checkpoint (janas_llm_model_checkpoint): of the attention layers
+       only the rings, the others' rows being where they are */
+    int rings_only;
 };
+
+/* qwen4exp: the bytes of a position's conv inputs, and of a slot's raw
+   keys for n positions */
+static size_t ng_row(const struct janas_llm_model *m)
+{
+    return (size_t)m->hc_n * m->d_model * sizeof(float);
+}
+
+static size_t ix_len(const struct janas_llm_model *m, size_t n)
+{
+    return (size_t)m->n_attn * n * m->ix_dim * sizeof(uint16_t);
+}
+
+/* the positions of the n-gram history a state of n needs */
+static uint32_t ng_keep(const struct janas_llm_model *m, uint32_t n)
+{
+    if (!m->hc_n || m->ng_layer >= m->n_layer)
+        return 0;
+    uint32_t hist = (m->ng_kernel - 1) * m->ng_len;
+    return n < hist ? n : hist;
+}
+
+/* the n-gram history and the raw keys of a state of n, out of the model
+   (out) or into it; -1 if the rings no longer hold that history */
+static int copy_hc(struct janas_llm_model *m, struct janas_llm_state *st,
+                   int out)
+{
+    struct janas_seq *sq = m->cur;
+    uint32_t n = st->n, from = n - st->ng_n;
+    if (st->ng_n) {
+        if (out && (sq->ng_hi < n ||
+                    (sq->ng_hi > m->ng_cap && from < sq->ng_hi - m->ng_cap)))
+            return -1;
+        for (uint32_t i = 0; i < st->ng_n; i++) {
+            uint32_t r = (from + i) % m->ng_cap;
+            float *h = sq->ng_hist + (size_t)r * ng_row(m) / sizeof(float);
+            if (out) {
+                st->ng_tok[i] = sq->ng_tok[r];
+                memcpy(st->ng_hist + (size_t)i * ng_row(m) / sizeof(float), h,
+                       ng_row(m));
+            } else {
+                sq->ng_tok[r] = st->ng_tok[i];
+                memcpy(h, st->ng_hist + (size_t)i * ng_row(m) / sizeof(float),
+                       ng_row(m));
+            }
+        }
+        if (!out)
+            sq->ng_hi = n;
+    }
+    if (st->ix) {
+        size_t row = (size_t)n * m->ix_dim;
+        for (uint32_t sl = 0; sl < m->n_attn; sl++) {
+            uint16_t *c = sq->ix_raw + (size_t)sl * m->n_ctx * m->ix_dim;
+            if (out)
+                memcpy(st->ix + sl * row, c, row * sizeof(uint16_t));
+            else
+                memcpy(c, st->ix + sl * row, row * sizeof(uint16_t));
+        }
+        if (!out)
+            janas_m_qsa_restore(m, n);
+    }
+    return 0;
+}
 
 static size_t ssm_len(const struct janas_llm_model *m)
 {
-    return (size_t)m->n_rec * m->n_vh * m->ds * m->ds;
+    return (size_t)m->n_rec * m->ssm_per;
 }
 
 static size_t conv_len(const struct janas_llm_model *m)
@@ -61,6 +141,9 @@ void janas_llm_state_free(struct janas_llm_state *st)
     free(st->log_mixed);
     free(st->log_beta);
     free(st->log_decay);
+    free(st->ng_tok);
+    free(st->ng_hist);
+    free(st->ix);
     free(st);
 }
 
@@ -81,16 +164,20 @@ static size_t slot_rows(const struct janas_llm_model *m, uint32_t sl, size_t n)
     return m->kv_ring[sl] && n > m->window ? m->window : n;
 }
 
-/* The bytes of keys (or values) and the number of scales of n positions
-   of the first n_slots slots. */
+/* The bytes of keys and of values and the number of scales of n
+   positions of the first n_slots slots. */
 static void kv_lengths(const struct janas_llm_model *m, uint32_t n_slots,
-                       size_t n, size_t *kv, size_t *rows)
+                       int rings_only, size_t n, size_t *kb, size_t *vb,
+                       size_t *rows)
 {
-    *kv = *rows = 0;
+    *kb = *vb = *rows = 0;
     for (uint32_t sl = 0; sl < n_slots; sl++) {
-        size_t r = slot_rows(m, sl, n);
-        *rows += (size_t)m->kv_heads[sl] * r;
-        *kv += ((size_t)m->kv_heads[sl] * r * m->kv_hd[sl]) << m->kv16;
+        if (rings_only && !m->kv_ring[sl])
+            continue;
+        size_t r = (size_t)m->kv_heads[sl] * slot_rows(m, sl, n);
+        *rows += r;
+        *kb += r * janas_kv_row_bytes(m->kt, m->kv_hd[sl]);
+        *vb += r * janas_kv_row_bytes(m->vt, m->kv_hd[sl]);
     }
 }
 
@@ -98,44 +185,63 @@ static void kv_lengths(const struct janas_llm_model *m, uint32_t n_slots,
 static void copy_kv(struct janas_llm_model *m, struct janas_llm_state *st,
                     int out)
 {
-    size_t sb = 0, ss = 0;
+    size_t sb = 0, vb = 0, ss = 0;
     for (uint32_t sl = 0; sl < st->n_slots; sl++) {
         size_t n = slot_rows(m, sl, st->n), cap = m->kv_cap[sl];
-        size_t hd = (size_t)m->kv_hd[sl] << m->kv16; /* bytes a row */
+        /* the bytes of a key row and of a value row */
+        size_t hd = janas_kv_row_bytes(m->kt, m->kv_hd[sl]),
+               vd = janas_kv_row_bytes(m->vt, m->kv_hd[sl]);
         if (m->kv_ring[sl]) {
+            /* into the cache, the ring cleared first: attention reads it
+               from the start of an aligned piece, past the window, with a
+               weight of zero - a zero, not whatever a sequence's memory
+               held before, which may not be a number (0 x NaN is NaN) */
+            if (!out) {
+                size_t rows = (size_t)m->kv_heads[sl] * cap;
+                memset(m->cur->kcache + m->kv_off[sl], 0, rows * hd);
+                memset(m->cur->vcache + m->vv_off[sl], 0, rows * vd);
+                memset(m->cur->kscale + m->ks_off[sl], 0, rows * sizeof(float));
+                memset(m->cur->vscale + m->ks_off[sl], 0, rows * sizeof(float));
+            }
             /* the last n positions, wherever the ring has them */
             for (uint32_t h = 0; h < m->kv_heads[sl]; h++)
-                for (size_t p = st->n - n; p < st->n; p++, sb += hd, ss++) {
+                for (size_t p = st->n - n; p < st->n;
+                     p++, sb += hd, vb += vd, ss++) {
                     size_t r = (size_t)h * cap + p % cap;
                     size_t cb = m->kv_off[sl] + r * hd;
+                    size_t cv = m->vv_off[sl] + r * vd;
                     size_t cs = m->ks_off[sl] + r;
                     if (out) {
-                        memcpy(st->k + sb, m->kcache + cb, hd);
-                        memcpy(st->v + sb, m->vcache + cb, hd);
-                        st->ks[ss] = m->kscale[cs];
-                        st->vs[ss] = m->vscale[cs];
+                        memcpy(st->k + sb, m->cur->kcache + cb, hd);
+                        memcpy(st->v + vb, m->cur->vcache + cv, vd);
+                        st->ks[ss] = m->cur->kscale[cs];
+                        st->vs[ss] = m->cur->vscale[cs];
                     } else {
-                        memcpy(m->kcache + cb, st->k + sb, hd);
-                        memcpy(m->vcache + cb, st->v + sb, hd);
-                        m->kscale[cs] = st->ks[ss];
-                        m->vscale[cs] = st->vs[ss];
+                        memcpy(m->cur->kcache + cb, st->k + sb, hd);
+                        memcpy(m->cur->vcache + cv, st->v + vb, vd);
+                        m->cur->kscale[cs] = st->ks[ss];
+                        m->cur->vscale[cs] = st->vs[ss];
                     }
                 }
             continue;
         }
-        for (uint32_t h = 0; h < m->kv_heads[sl]; h++, sb += n * hd, ss += n) {
+        if (st->rings_only)
+            continue;
+        for (uint32_t h = 0; h < m->kv_heads[sl];
+             h++, sb += n * hd, vb += n * vd, ss += n) {
             size_t cb = m->kv_off[sl] + h * cap * hd;
+            size_t cv = m->vv_off[sl] + h * cap * vd;
             size_t cs = m->ks_off[sl] + h * cap;
             if (out) {
-                memcpy(st->k + sb, m->kcache + cb, n * hd);
-                memcpy(st->v + sb, m->vcache + cb, n * hd);
-                memcpy(st->ks + ss, m->kscale + cs, n * sizeof(float));
-                memcpy(st->vs + ss, m->vscale + cs, n * sizeof(float));
+                memcpy(st->k + sb, m->cur->kcache + cb, n * hd);
+                memcpy(st->v + vb, m->cur->vcache + cv, n * vd);
+                memcpy(st->ks + ss, m->cur->kscale + cs, n * sizeof(float));
+                memcpy(st->vs + ss, m->cur->vscale + cs, n * sizeof(float));
             } else {
-                memcpy(m->kcache + cb, st->k + sb, n * hd);
-                memcpy(m->vcache + cb, st->v + sb, n * hd);
-                memcpy(m->kscale + cs, st->ks + ss, n * sizeof(float));
-                memcpy(m->vscale + cs, st->vs + ss, n * sizeof(float));
+                memcpy(m->cur->kcache + cb, st->k + sb, n * hd);
+                memcpy(m->cur->vcache + cv, st->v + vb, n * vd);
+                memcpy(m->cur->kscale + cs, st->ks + ss, n * sizeof(float));
+                memcpy(m->cur->vscale + cs, st->vs + ss, n * sizeof(float));
             }
         }
     }
@@ -149,23 +255,22 @@ static void *dup_mem(const void *p, size_t len)
     return d;
 }
 
-struct janas_llm_state *janas_llm_model_state_save(struct janas_llm_model *m,
-                                                   uint32_t n)
+static struct janas_llm_state *save(struct janas_llm_model *m, uint32_t n,
+                                    int ck)
 {
-    if (n > m->n_ctx)
+    /* DeepSeek-V4's state (model_ds4.c) is not saved yet */
+    if (n > m->n_ctx || m->a->ds4 || m->a->ink)
         return NULL;
-    /* a ring keeps the window before n only while nothing past n + (its
-       capacity - the window) has been written over it */
-    for (uint32_t sl = 0; sl < m->n_attn; sl++)
-        if (m->kv_ring[sl] && m->ring_hi > n + m->kv_cap[sl] - m->window)
-            return NULL;
+    /* what the GPU made newer, read here: none saved without it */
+    if (janas_m_gtok_host(m, 0) != 0 || !janas_llm_model_rewind_ok(m, n))
+        return NULL;
     int nbuf = 0;
     if (m->a->rec) {
         /* the state must stand at n, or be able to get there by replay */
-        if (n == 0 || m->base_pos == UINT32_MAX || n < m->base_pos ||
-            n > m->base_pos + m->log_n)
+        if (n == 0 || m->cur->base_pos == UINT32_MAX || n < m->cur->base_pos ||
+            n > m->cur->base_pos + m->cur->log_n)
             return NULL;
-        nbuf = n == m->base_pos + m->log_n ? 1 : 2;
+        nbuf = n == m->cur->base_pos + m->cur->log_n ? 1 : 2;
     }
     struct janas_llm_state *st = calloc(1, sizeof(*st));
     if (!st)
@@ -175,24 +280,25 @@ struct janas_llm_state *janas_llm_model_state_save(struct janas_llm_model *m,
     st->exp_level = m->exp_level;
     st->n_slots = m->n_attn + (m->mtp ? 1u : 0u);
     st->nbuf = nbuf;
-    size_t rows, kv;
-    kv_lengths(m, st->n_slots, n, &kv, &rows);
-    st->k = malloc(kv ? kv : 1);
-    st->v = malloc(kv ? kv : 1);
+    st->rings_only = ck;
+    size_t rows, kb, vb;
+    kv_lengths(m, st->n_slots, ck, n, &kb, &vb, &rows);
+    st->k = malloc(kb ? kb : 1);
+    st->v = malloc(vb ? vb : 1);
     st->ks = malloc((rows ? rows : 1) * sizeof(float));
     st->vs = malloc((rows ? rows : 1) * sizeof(float));
     int bad = !st->k || !st->v || !st->ks || !st->vs;
-    st->bytes = 2 * kv + 2 * rows * sizeof(float);
+    st->bytes = kb + vb + 2 * rows * sizeof(float);
     if (!bad)
         copy_kv(m, st, 1);
     if (nbuf == 1) {
         /* the buffer holding the state after n - 1: the tip, or the base
            when the last call has been taken back to its start */
-        int b = m->log_n > 0 ? 1 - m->base : m->base;
-        st->ssm =
-            dup_mem(m->ssm_buf + b * ssm_len(m), ssm_len(m) * sizeof(uint16_t));
-        st->conv =
-            dup_mem(m->conv_buf + b * conv_len(m), conv_len(m) * sizeof(float));
+        int b = m->cur->log_n > 0 ? 1 - m->cur->base : m->cur->base;
+        st->ssm = dup_mem(m->cur->ssm_buf + b * ssm_len(m),
+                          ssm_len(m) * sizeof(uint16_t));
+        st->conv = dup_mem(m->cur->conv_buf + b * conv_len(m),
+                           conv_len(m) * sizeof(float));
         bad |= !st->ssm || !st->conv;
         st->bytes +=
             ssm_len(m) * sizeof(uint16_t) + conv_len(m) * sizeof(float);
@@ -200,59 +306,93 @@ struct janas_llm_state *janas_llm_model_state_save(struct janas_llm_model *m,
         size_t B = JANAS_LLM_MAX_BLOCK;
         size_t lm = (size_t)m->n_rec * B * m->conv_ch * sizeof(float);
         size_t lb = (size_t)m->n_rec * B * m->n_vh * sizeof(float);
-        st->ssm = dup_mem(m->ssm_buf, 2 * ssm_len(m) * sizeof(uint16_t));
-        st->conv = dup_mem(m->conv_buf, 2 * conv_len(m) * sizeof(float));
-        st->log_mixed = dup_mem(m->log_mixed, lm);
-        st->log_beta = dup_mem(m->log_beta, lb);
-        st->log_decay = dup_mem(m->log_decay, lb);
+        st->ssm = dup_mem(m->cur->ssm_buf, 2 * ssm_len(m) * sizeof(uint16_t));
+        st->conv = dup_mem(m->cur->conv_buf, 2 * conv_len(m) * sizeof(float));
+        st->log_mixed = dup_mem(m->cur->log_mixed, lm);
+        st->log_beta = dup_mem(m->cur->log_beta, lb);
+        st->log_decay = dup_mem(m->cur->log_decay, lb);
         bad |= !st->ssm || !st->conv || !st->log_mixed || !st->log_beta ||
                !st->log_decay;
-        st->base = m->base;
-        st->base_pos = m->base_pos;
-        st->log_n = m->log_n;
+        st->base = m->cur->base;
+        st->base_pos = m->cur->base_pos;
+        st->log_n = m->cur->log_n;
         st->bytes += 2 * ssm_len(m) * sizeof(uint16_t) +
                      2 * conv_len(m) * sizeof(float) + lm + 2 * lb;
     }
-    if (bad) {
+    /* qwen4exp's n-gram history and raw keys */
+    st->ng_n = ng_keep(m, n);
+    if (st->ng_n) {
+        st->ng_tok = malloc(st->ng_n * sizeof(int32_t));
+        st->ng_hist = malloc(st->ng_n * ng_row(m));
+        bad |= !st->ng_tok || !st->ng_hist;
+        st->bytes += st->ng_n * (sizeof(int32_t) + ng_row(m));
+    }
+    if (m->ix_heads && !ck) {
+        st->ix = malloc(ix_len(m, n) ? ix_len(m, n) : 1);
+        bad |= !st->ix;
+        st->bytes += ix_len(m, n);
+    }
+    if (bad || copy_hc(m, st, 1) != 0) {
         janas_llm_state_free(st);
         return NULL;
     }
     return st;
 }
 
+struct janas_llm_state *janas_llm_model_state_save(struct janas_llm_model *m,
+                                                   uint32_t n)
+{
+    return save(m, n, 0);
+}
+
+struct janas_llm_state *janas_llm_model_checkpoint(struct janas_llm_model *m,
+                                                   uint32_t n)
+{
+    return save(m, n, 1);
+}
+
 int janas_llm_model_state_load(struct janas_llm_model *m,
                                const struct janas_llm_state *st)
 {
+    (void)janas_m_gtok_host(m, 1); /* the state written here, all of it */
     /* the rows copied do not depend on the context opened, only on its
        being long enough */
     if (st->n > m->n_ctx || st->n_slots != m->n_attn + (m->mtp ? 1u : 0u) ||
         st->k_use != m->k_use || st->exp_level != m->exp_level ||
-        (m->a->rec != 0) != (st->nbuf != 0))
+        (m->a->rec != 0) != (st->nbuf != 0) || st->ng_n != ng_keep(m, st->n) ||
+        (!st->rings_only && (m->ix_heads != 0) != (st->ix != 0)))
         return -1;
     copy_kv(m, (struct janas_llm_state *)st, 0);
-    m->ring_hi = st->n;
+    m->cur->ring_hi = st->n;
+    /* the rings got the last window alone: a rewind whose window reaches
+       below it was taken, and read zero rows as positions (review of 15
+       Dec 2026) */
+    m->cur->ring_lo = st->n > m->window ? st->n - m->window : 0;
     if (st->nbuf == 1) {
         /* into the base, standing at n with nothing logged: the next call
            starts from it */
-        m->base = 0;
-        memcpy(m->ssm_buf, st->ssm, ssm_len(m) * sizeof(uint16_t));
-        memcpy(m->conv_buf, st->conv, conv_len(m) * sizeof(float));
-        m->base_pos = st->n;
-        m->log_n = 0;
+        m->cur->base = 0;
+        memcpy(m->cur->ssm_buf, st->ssm, ssm_len(m) * sizeof(uint16_t));
+        memcpy(m->cur->conv_buf, st->conv, conv_len(m) * sizeof(float));
+        m->cur->base_pos = st->n;
+        m->cur->log_n = 0;
     } else if (st->nbuf == 2) {
         size_t B = JANAS_LLM_MAX_BLOCK;
-        memcpy(m->ssm_buf, st->ssm, 2 * ssm_len(m) * sizeof(uint16_t));
-        memcpy(m->conv_buf, st->conv, 2 * conv_len(m) * sizeof(float));
-        memcpy(m->log_mixed, st->log_mixed,
+        memcpy(m->cur->ssm_buf, st->ssm, 2 * ssm_len(m) * sizeof(uint16_t));
+        memcpy(m->cur->conv_buf, st->conv, 2 * conv_len(m) * sizeof(float));
+        memcpy(m->cur->log_mixed, st->log_mixed,
                (size_t)m->n_rec * B * m->conv_ch * sizeof(float));
-        memcpy(m->log_beta, st->log_beta,
+        memcpy(m->cur->log_beta, st->log_beta,
                (size_t)m->n_rec * B * m->n_vh * sizeof(float));
-        memcpy(m->log_decay, st->log_decay,
+        memcpy(m->cur->log_decay, st->log_decay,
                (size_t)m->n_rec * B * m->n_vh * sizeof(float));
-        m->base = st->base;
-        m->base_pos = st->base_pos;
-        m->log_n = st->log_n;
+        m->cur->base = st->base;
+        m->cur->base_pos = st->base_pos;
+        m->cur->log_n = st->log_n;
     }
+    copy_hc(m, (struct janas_llm_state *)st, 0);
+    if (st->rings_only && m->ix_heads)
+        janas_m_qsa_restore(m, st->n); /* its raw keys are where they were */
     return 0;
 }
 
@@ -292,9 +432,13 @@ static void shape(const struct janas_llm_model *m, uint32_t *h)
     h[H_VERSION] = STATE_VERSION;
     h[H_SLOTS] = m->n_attn + (m->mtp ? 1u : 0u);
     h[H_HEADS] = m->n_head_kv;
-    /* the bytes of a row: a state kept at eight bits does not load into a
-       cache of sixteen (JANAS_KV) */
-    h[H_HD] = m->head_dim << m->kv16;
+    /* the bytes of a row (eight bits, sixteen), or the cache's mode in the
+       high byte for the others: a state kept in one format does not load
+       into a cache of another (JANAS_KV, kv_mode) */
+    h[H_HD] = m->kv_mode == JANAS_KV_8 ? m->head_dim
+              : m->kv_mode == JANAS_KV_16
+                  ? m->head_dim << 1
+                  : m->head_dim | (uint32_t)m->kv_mode << 24;
     h[H_REC] = m->n_rec;
     h[H_VH] = m->n_vh;
     h[H_DS] = m->ds;
@@ -314,11 +458,11 @@ static int get(FILE *f, void *p, size_t len)
 
 /* the lengths of the arrays, from the model's shape */
 static void lengths(const struct janas_llm_model *m, const uint32_t *h,
-                    size_t *kv, size_t *rows, size_t *ssm, size_t *conv,
-                    size_t *lm, size_t *lb)
+                    size_t *kb, size_t *vb, size_t *rows, size_t *ssm,
+                    size_t *conv, size_t *lm, size_t *lb)
 {
     size_t B = JANAS_LLM_MAX_BLOCK, nb = h[H_NBUF];
-    kv_lengths(m, h[H_SLOTS], h[H_N], kv, rows);
+    kv_lengths(m, h[H_SLOTS], 0, h[H_N], kb, vb, rows);
     *ssm = nb ? nb * ssm_len(m) * sizeof(uint16_t) : 0;
     *conv = nb ? nb * conv_len(m) * sizeof(float) : 0;
     *lm = nb == 2 ? (size_t)m->n_rec * B * m->conv_ch * sizeof(float) : 0;
@@ -330,8 +474,8 @@ int janas_llm_state_write(const struct janas_llm_model *m,
 {
     uint32_t h[H_COUNT] = {0};
     shape(m, h);
-    if (h[H_SLOTS] != st->n_slots)
-        return -1;
+    if (h[H_SLOTS] != st->n_slots || st->rings_only)
+        return -1; /* a checkpoint is of the cache it was taken from */
     h[H_N] = st->n;
     h[H_NBUF] = (uint32_t)st->nbuf;
     h[H_BASE] = (uint32_t)st->base;
@@ -339,14 +483,18 @@ int janas_llm_state_write(const struct janas_llm_model *m,
     h[H_LOG_N] = st->log_n;
     h[H_K_USE] = st->k_use;
     h[H_LEVEL] = (uint32_t)st->exp_level;
-    size_t kv, rows, ssm, conv, lm, lb;
-    lengths(m, h, &kv, &rows, &ssm, &conv, &lm, &lb);
-    return put(f, h, sizeof(h)) || put(f, st->k, kv) || put(f, st->v, kv) ||
+    size_t kb, vb, rows, ssm, conv, lm, lb;
+    lengths(m, h, &kb, &vb, &rows, &ssm, &conv, &lm, &lb);
+    /* qwen4exp's part last, its sizes the model's (ng_keep, ix_len) */
+    return put(f, h, sizeof(h)) || put(f, st->k, kb) || put(f, st->v, vb) ||
                    put(f, st->ks, rows * sizeof(float)) ||
                    put(f, st->vs, rows * sizeof(float)) ||
                    put(f, st->ssm, ssm) || put(f, st->conv, conv) ||
                    put(f, st->log_mixed, lm) || put(f, st->log_beta, lb) ||
-                   put(f, st->log_decay, lb)
+                   put(f, st->log_decay, lb) ||
+                   put(f, st->ng_tok, st->ng_n * sizeof(int32_t)) ||
+                   put(f, st->ng_hist, st->ng_n * ng_row(m)) ||
+                   (st->ix && put(f, st->ix, ix_len(m, st->n)))
                ? -1
                : 0;
 }
@@ -363,8 +511,12 @@ struct janas_llm_state *janas_llm_state_read(const struct janas_llm_model *m,
     for (size_t i = 0; i < sizeof(same) / sizeof(same[0]); i++)
         if (h[same[i]] != want[same[i]])
             return NULL;
+    /* the recurrent log within its buffers, the base within the text */
     if (h[H_N] > m->n_ctx || h[H_NBUF] > 2 ||
-        (h[H_NBUF] != 0) != (m->a->rec != 0))
+        (h[H_NBUF] != 0) != (m->a->rec != 0) ||
+        (h[H_NBUF] == 2 &&
+         (h[H_LOG_N] > JANAS_LLM_MAX_BLOCK || h[H_BASE_POS] > h[H_N] ||
+          h[H_N] > (uint64_t)h[H_BASE_POS] + h[H_LOG_N])))
         return NULL;
     struct janas_llm_state *st = calloc(1, sizeof(*st));
     if (!st)
@@ -377,10 +529,10 @@ struct janas_llm_state *janas_llm_state_read(const struct janas_llm_model *m,
     st->log_n = h[H_LOG_N];
     st->k_use = h[H_K_USE];
     st->exp_level = (int)h[H_LEVEL];
-    size_t kv, rows, ssm, conv, lm, lb;
-    lengths(m, h, &kv, &rows, &ssm, &conv, &lm, &lb);
-    st->k = malloc(kv ? kv : 1);
-    st->v = malloc(kv ? kv : 1);
+    size_t kb, vb, rows, ssm, conv, lm, lb;
+    lengths(m, h, &kb, &vb, &rows, &ssm, &conv, &lm, &lb);
+    st->k = malloc(kb ? kb : 1);
+    st->v = malloc(vb ? vb : 1);
     st->ks = malloc((rows ? rows : 1) * sizeof(float));
     st->vs = malloc((rows ? rows : 1) * sizeof(float));
     if (ssm) {
@@ -392,18 +544,46 @@ struct janas_llm_state *janas_llm_state_read(const struct janas_llm_model *m,
         st->log_beta = malloc(lb);
         st->log_decay = malloc(lb);
     }
-    st->bytes = 2 * kv + 2 * rows * sizeof(float) + ssm + conv + lm + 2 * lb;
+    st->bytes = kb + vb + 2 * rows * sizeof(float) + ssm + conv + lm + 2 * lb;
     int bad = !st->k || !st->v || !st->ks || !st->vs ||
               (ssm && (!st->ssm || !st->conv)) ||
               (lm && (!st->log_mixed || !st->log_beta || !st->log_decay));
-    bad = bad || get(f, st->k, kv) || get(f, st->v, kv) ||
+    bad = bad || get(f, st->k, kb) || get(f, st->v, vb) ||
           get(f, st->ks, rows * sizeof(float)) ||
           get(f, st->vs, rows * sizeof(float)) || get(f, st->ssm, ssm) ||
           get(f, st->conv, conv) || get(f, st->log_mixed, lm) ||
           get(f, st->log_beta, lb) || get(f, st->log_decay, lb);
+    if (!bad && (st->ng_n = ng_keep(m, st->n)) != 0) {
+        st->ng_tok = malloc(st->ng_n * sizeof(int32_t));
+        st->ng_hist = malloc(st->ng_n * ng_row(m));
+        bad = !st->ng_tok || !st->ng_hist ||
+              get(f, st->ng_tok, st->ng_n * sizeof(int32_t)) ||
+              get(f, st->ng_hist, st->ng_n * ng_row(m));
+        st->bytes += st->ng_n * (sizeof(int32_t) + ng_row(m));
+    }
+    if (!bad && m->ix_heads) {
+        st->ix = malloc(ix_len(m, st->n) ? ix_len(m, st->n) : 1);
+        bad = !st->ix || get(f, st->ix, ix_len(m, st->n));
+        st->bytes += ix_len(m, st->n);
+    }
     if (bad || (st->nbuf == 2 && (st->base < 0 || st->base > 1))) {
         janas_llm_state_free(st);
         return NULL;
     }
     return st;
+}
+
+void janas_llm_model_memory(const struct janas_llm_model *m, uint64_t *resident,
+                            uint64_t *cache, uint64_t *kv)
+{
+    uint64_t r = m->j.h.resident_bytes;
+    if (m->ple_tok && !m->ple_ram &&
+        m->ple_tok->offset >= m->j.h.resident_offset && m->ple_tok->bytes < r)
+        r -= m->ple_tok->bytes;
+    uint64_t c = 0;
+    if (m->cache)
+        janas_expert_cache_arena(m->cache, &c);
+    *resident = r;
+    *cache = c;
+    *kv = (uint64_t)m->kv_bytes + m->vv_bytes + 2 * (uint64_t)m->ks_bytes;
 }

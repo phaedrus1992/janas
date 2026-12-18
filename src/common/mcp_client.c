@@ -26,10 +26,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 
+#include "common/cache_dir.h"
 #include "common/mcp_config.h"
+#include "common/mcp_oauth.h"
 
 #ifndef JANAS_VERSION
 #define JANAS_VERSION "unknown"
@@ -40,6 +43,17 @@
 #define MAX_PAGES 64
 
 static _Thread_local char last_error[512];
+
+/* MCP Apps: declared by a client that shows views (Brebus) */
+int janas_mcp_views_on;
+#define UI_EXT                                                                 \
+    "\"extensions\":{\"io.modelcontextprotocol/ui\":{\"mimeTypes\":"           \
+    "[\"text/html;profile=mcp-app\"]}}"
+
+void janas_mcp_views(int32_t on)
+{
+    janas_mcp_views_on = on != 0;
+}
 
 int32_t janas_mcp_fail(int32_t code, const char *fmt, ...)
 {
@@ -95,7 +109,10 @@ static void params(struct janas_buf *b, const struct janas_mcp *m,
                           "\"janas\",\"version\":");
         janas_json_write_str(b, JANAS_VERSION, strlen(JANAS_VERSION));
         janas_buf_puts(b, "},\"io.modelcontextprotocol/clientCapabilities\""
-                          ":{}}");
+                          ":{");
+        if (janas_mcp_views_on)
+            janas_buf_puts(b, UI_EXT);
+        janas_buf_puts(b, "}}");
         if (n)
             janas_buf_puts(b, ",");
     }
@@ -268,7 +285,10 @@ static int32_t initialize(struct janas_mcp *m)
     m->modern = 0;
     struct janas_buf b = {0};
     janas_buf_puts(&b, "\"protocolVersion\":\"" JANAS_MCP_LEGACY "\","
-                       "\"capabilities\":{},\"clientInfo\":{\"name\":"
+                       "\"capabilities\":{");
+    if (janas_mcp_views_on)
+        janas_buf_puts(&b, UI_EXT);
+    janas_buf_puts(&b, "},\"clientInfo\":{\"name\":"
                        "\"janas\",\"version\":");
     janas_json_write_str(&b, JANAS_VERSION, strlen(JANAS_VERSION));
     janas_buf_puts(&b, "}");
@@ -370,24 +390,14 @@ static int32_t list_tools(struct janas_mcp *m)
     return JANAS_MCP_OK; /* enough pages: the rest is let go */
 }
 
-/* ~/.cache/janas/mcp/<name>.log, the directories made on the way. */
+/* mcp/<name>.log in the cache's directory (common/cache_dir.h), the
+   directories made on the way. */
 static void log_path(struct janas_mcp *m)
 {
-    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
     char dir[900];
     m->log[0] = 0;
-    if (xdg && *xdg)
-        snprintf(dir, sizeof(dir), "%s/janas", xdg);
-    else if (home && *home)
-        snprintf(dir, sizeof(dir), "%s/.cache/janas", home);
-    else
+    if (janas_cache_dir(dir, sizeof(dir), 1) != 0)
         return;
-    if (!xdg || !*xdg) {
-        char up[900];
-        snprintf(up, sizeof(up), "%s/.cache", home);
-        mkdir(up, 0700);
-    }
-    mkdir(dir, 0700);
     size_t l = strlen(dir);
     snprintf(dir + l, sizeof(dir) - l, "/mcp");
     mkdir(dir, 0700);
@@ -509,6 +519,16 @@ int32_t janas_mcp_open_url(const char *name, const char *url, int32_t n_headers,
                            const char *const *headers, int32_t seconds,
                            janas_mcp **out)
 {
+    return janas_mcp_open_url_policy(name, url, n_headers, headers, seconds,
+                                     NULL, out);
+}
+
+int32_t janas_mcp_open_url_policy(const char *name, const char *url,
+                                  int32_t n_headers, const char *const *headers,
+                                  int32_t seconds,
+                                  const struct janas_net_policy *policy,
+                                  janas_mcp **out)
+{
     if (!out || !url || n_headers < 0 || (n_headers > 0 && !headers))
         return janas_mcp_fail(JANAS_MCP_EINVAL, "invalid argument");
     *out = NULL;
@@ -522,6 +542,7 @@ int32_t janas_mcp_open_url(const char *name, const char *url, int32_t n_headers,
         janas_mcp_close(m);
         return janas_mcp_fail(JANAS_MCP_EINVAL, "%s", err);
     }
+    m->url.policy = policy;
     for (int32_t i = 0; i < n_headers; i++)
         if (!headers[i] || strpbrk(headers[i], "\r\n") ||
             !strchr(headers[i], ':')) {
@@ -571,11 +592,25 @@ int32_t janas_mcp_open(const char *path, const char *name, int32_t seconds,
     if (!s)
         rc = janas_mcp_fail(JANAS_MCP_EOPEN, "no server %s in %s", name, path);
     else if (s->url) {
-        int32_t nh = 0;
+        /* its headers, and the token of a sign-in (mcp_oauth.h) when they
+           carry no Authorization of their own */
+        int32_t nh = 0, auth = 0;
         while (s->headers && s->headers[nh])
-            nh++;
-        rc = janas_mcp_open_url(name, s->url, nh,
-                                (const char *const *)s->headers, seconds, out);
+            auth |= strncasecmp(s->headers[nh++], "Authorization:", 14) == 0;
+        const char **hs = calloc((size_t)nh + 2, sizeof(*hs));
+        if (!hs)
+            rc = janas_mcp_fail(JANAS_MCP_ENOMEM, "out of memory");
+        else {
+            for (int32_t i = 0; i < nh; i++)
+                hs[i] = s->headers[i];
+            char line[8300];
+            if (!auth &&
+                janas_oauth_header(name, s->url, line, sizeof(line)) == 0) {
+                hs[nh++] = line;
+            }
+            rc = janas_mcp_open_url(name, s->url, nh, hs, seconds, out);
+            free(hs);
+        }
     } else {
         int32_t argc = 0, nenv = 0;
         while (s->argv[argc])
@@ -682,12 +717,16 @@ int32_t janas_mcp_tools(const janas_mcp *m, const char *prefix,
                                  : (size_t)prefix_len;
     struct janas_buf b = {0}, name = {0};
     janas_buf_puts(&b, "[");
+    int first = 1;
     for (size_t i = 0; i < m->n_tools; i++) {
         const struct janas_mcp_tool *t = &m->tools[i];
+        if (t->app_only)
+            continue; /* its view's alone: not the model's */
         name.n = 0;
         janas_buf_put(&name, prefix, pn);
         janas_buf_puts(&name, t->name);
-        janas_buf_puts(&b, i ? ", " : "");
+        janas_buf_puts(&b, first ? "" : ", ");
+        first = 0;
         janas_buf_puts(&b,
                        "{\"type\": \"function\", \"function\": {\"name\": ");
         janas_json_write_str(&b, name.p ? name.p : "", name.n);
@@ -714,6 +753,36 @@ static int ended(struct janas_mcp *m)
     if (!m->p.proc.id || m->p.eof)
         return 1;
     return janas_proc_wait(&m->p.proc, 0, NULL) == 1;
+}
+
+static const struct janas_mcp_tool *tool_named(const janas_mcp *m,
+                                               const char *name, int32_t len)
+{
+    size_t n = len < 0 ? strlen(name) : (size_t)len;
+    for (size_t i = 0; m && name && i < m->n_tools; i++)
+        if (strlen(m->tools[i].name) == n &&
+            memcmp(m->tools[i].name, name, n) == 0)
+            return &m->tools[i];
+    return NULL;
+}
+
+int32_t janas_mcp_tool_view(const janas_mcp *m, const char *name,
+                            int32_t name_len, char *buf, int32_t cap,
+                            int32_t *len)
+{
+    if (len)
+        *len = 0;
+    const struct janas_mcp_tool *t = tool_named(m, name, name_len);
+    if (!t || !t->view)
+        return janas_mcp_fail(JANAS_MCP_EINVAL, "no view");
+    return copy_out(t->view, strlen(t->view), buf, cap, len);
+}
+
+int32_t janas_mcp_tool_app_only(const janas_mcp *m, const char *name,
+                                int32_t name_len)
+{
+    const struct janas_mcp_tool *t = tool_named(m, name, name_len);
+    return t ? t->app_only : -1;
 }
 
 int32_t janas_mcp_tool_read_only(const janas_mcp *m, const char *name,
@@ -866,4 +935,43 @@ void janas_mcp_cancel(janas_mcp *m)
 {
     if (m)
         __atomic_store_n(&m->cancel, 1, __ATOMIC_RELAXED);
+}
+
+/* MCP Apps: a resource of the server (its view), the result of
+   resources/read as JSON ({"contents": [...]}) */
+int32_t janas_mcp_read(janas_mcp *m, const char *uri, int32_t uri_len,
+                       char *buf, int32_t cap, int32_t *len)
+{
+    if (len)
+        *len = 0;
+    if (!m || !uri)
+        return janas_mcp_fail(JANAS_MCP_EINVAL, "invalid argument");
+    size_t un = uri_len < 0 ? strlen(uri) : (size_t)uri_len;
+    if (ended(m)) {
+        int32_t rc = connect_server(m);
+        if (rc != JANAS_MCP_OK)
+            return rc;
+    }
+    struct janas_buf b = {0};
+    janas_buf_puts(&b, "\"uri\":");
+    janas_json_write_str(&b, uri, un);
+    struct janas_rpc_msg a;
+    int r =
+        b.oom ? NOMEM : request(m, "resources/read", b.p, b.n, m->wait_ms, &a);
+    janas_buf_free(&b);
+    if (r != ANSWERED)
+        return lost(m, r, "resources/read");
+    int32_t rc;
+    if (a.kind == JANAS_RPC_ERROR) {
+        rc = janas_mcp_fail(JANAS_MCP_EFAIL, "%s: resources/read: %s (%lld)",
+                            m->name, a.message, (long long)a.code);
+    } else {
+        struct janas_buf o = {0};
+        janas_json_write(&o, a.result);
+        rc = o.oom ? janas_mcp_fail(JANAS_MCP_ENOMEM, "out of memory")
+                   : copy_out(o.p ? o.p : "", o.n, buf, cap, len);
+        janas_buf_free(&o);
+    }
+    janas_rpc_free(&a);
+    return rc;
 }

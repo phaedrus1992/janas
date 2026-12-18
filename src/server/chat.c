@@ -9,6 +9,7 @@
  * the answer is made in chat_out.c.
  */
 #include "chat_out.h"
+#include "containers.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,10 +23,7 @@ void srv_chat_stream_done(void *ctx);
 static int reply_whole(struct srv_req *r, struct out *o)
 {
     struct srv_job *j = o->j;
-    pthread_mutex_lock(&j->mu);
-    while (!j->done)
-        pthread_cond_wait(&j->cv, &j->mu);
-    pthread_mutex_unlock(&j->mu);
+    srv_job_wait_done(r, j); /* the job stopped if the client leaves */
     if (j->err == JANAS_LLM_ELIMIT)
         return srv_reply_limit(r, j);
     if (j->err == JANAS_LLM_EFULL)
@@ -62,6 +60,31 @@ static int create(struct srv_req *r, int chat)
         ret = e.oom ? srv_reply_error(r, 500, "server_error", NULL, "%s", e.msg)
                     : srv_reply_error(r, 400, "invalid_request_error", e.code,
                                       "%s", e.msg);
+        srv_parsed_free(&pr);
+        free(o);
+        srv_job_release(j);
+        return ret;
+    }
+    /* janas_check: its replies whole before they are checked, and code
+       only where the server runs it */
+    const char *cno = !j->check_json    ? NULL
+                      : pr.stream       ? "'janas_check' does not stream: its "
+                                          "replies are checked whole."
+                      : j->check_python ? srv_containers_off()
+                                        : NULL;
+    if (cno) {
+        ret = srv_reply_error(r, 400, "invalid_request_error",
+                              "unsupported_value", "%s", cno);
+        srv_parsed_free(&pr);
+        free(o);
+        srv_job_release(j);
+        return ret;
+    }
+    j->srv_ctx = r->srv;
+    char ierr[300];
+    if (srv_images_fetch(r->srv, j, ierr, sizeof ierr) != 0) {
+        ret = srv_reply_error(r, 400, "invalid_request_error", "invalid_image",
+                              "%s", ierr);
         srv_parsed_free(&pr);
         free(o);
         srv_job_release(j);

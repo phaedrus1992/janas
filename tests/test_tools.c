@@ -15,6 +15,26 @@
 
 #include "llm/tools.h"
 
+/* the text the builders write, without the marks of its data
+   (janas_tools_plain): what the checks below read */
+static void unplain(struct janas_buf *b)
+{
+    size_t w = 0;
+    for (size_t i = 0; i < b->n; i++) {
+        if (i + 3 <= b->n && (unsigned char)b->p[i] == 0xEE &&
+            (unsigned char)b->p[i + 1] == 0x80 &&
+            ((unsigned char)b->p[i + 2] == 0x80 ||
+             (unsigned char)b->p[i + 2] == 0x81)) {
+            i += 2;
+            continue;
+        }
+        b->p[w++] = b->p[i];
+    }
+    b->n = w;
+    if (b->p)
+        janas_buf_put(b, "", 1), b->n--;
+}
+
 static int failures;
 
 #define CHECK(c, ...)                                                          \
@@ -64,6 +84,7 @@ static void test_system(void)
     CHECK(janas_toolset_find(t, "pin", 3) == -1, "find missing");
     struct janas_buf b = {0};
     janas_tools_system(&b, JANAS_TOOLS_JSON, t, "Be brief.", 9);
+    unplain(&b);
     CHECK(b.p && strncmp(b.p, "Be brief.\n\n# Tools\n\nYou may call", 31) == 0,
           "json system start: %s", b.p);
     CHECK(b.p && strstr(b.p, "<tools>\n{\"type\": \"function\", \"function\": "
@@ -73,6 +94,7 @@ static void test_system(void)
           "json system bare function");
     janas_buf_free(&b);
     janas_tools_system(&b, JANAS_TOOLS_XML, t, " Be brief. ", 11);
+    unplain(&b);
     CHECK(b.p && strncmp(b.p, "# Tools\n\nYou have access", 24) == 0,
           "xml system start");
     const char *end = "</IMPORTANT>\n\nBe brief.";
@@ -81,6 +103,7 @@ static void test_system(void)
           b.p ? b.p + n - k : "");
     janas_buf_free(&b);
     janas_tools_system(&b, JANAS_TOOLS_XML_CODER, t, NULL, 0);
+    unplain(&b);
     CHECK(b.p && strncmp(b.p, "You are Qwen, a helpful AI assistant", 36) == 0,
           "coder default system");
     CHECK(b.p && strstr(b.p, "<function>\n<name>get_weather</name>\n"
@@ -116,6 +139,7 @@ static void test_assistant(void)
     }
     struct janas_buf b = {0};
     janas_tools_assistant(&b, JANAS_TOOLS_JSON, "", 0, calls, 2);
+    unplain(&b);
     CHECK(b.p && strcmp(b.p, "<tool_call>\n{\"name\": \"get_weather\", "
                              "\"arguments\": {\"city\": \"Rome\", \"days\": "
                              "2}}\n</tool_call>\n<tool_call>\n{\"name\": "
@@ -123,6 +147,7 @@ static void test_assistant(void)
           "json assistant: %s", b.p);
     janas_buf_free(&b);
     janas_tools_assistant(&b, JANAS_TOOLS_XML, "Let me see.", 11, calls, 1);
+    unplain(&b);
     CHECK(b.p && strcmp(b.p, "Let me see.\n\n<tool_call>\n<function="
                              "get_weather>\n<parameter=city>\nRome\n"
                              "</parameter>\n<parameter=days>\n2\n"
@@ -161,6 +186,41 @@ static void test_parse(void)
           "parse json without a name");
     janas_buf_free(&name);
     janas_buf_free(&args);
+    /* a function not offered, arguments of no JSON: no call (review of 15
+       Dec 2026: both reached the caller as calls) */
+    static const char *const no_call[][2] = {
+        {"j", "{\"name\": \"rm_rf\", \"arguments\": {}}"},
+        {"j", "{\"name\": \"get_weather\", \"arguments\": \"city=Rome\"}"},
+        {"j", "{\"name\": \"get_weather\", \"arguments\": [1]}"},
+        {"x", "\n<function=rm_rf>\n<parameter=p>\n/\n</parameter>\n"
+              "</function>\n"},
+    };
+    for (size_t i = 0; i < sizeof no_call / sizeof *no_call; i++) {
+        const char *b = no_call[i][1];
+        CHECK(janas_tools_parse(no_call[i][0][0] == 'j' ? JANAS_TOOLS_JSON
+                                                        : JANAS_TOOLS_XML,
+                                t, b, strlen(b), &name, &args) != 0,
+              "taken as a call: %s", b);
+        janas_buf_free(&name);
+        janas_buf_free(&args);
+    }
+    const char *js = "{\"name\": \"get_weather\", \"arguments\": "
+                     "\"{\\\"city\\\": \\\"Rome\\\"}\"}";
+    CHECK(janas_tools_parse(JANAS_TOOLS_JSON, t, js, strlen(js), &name,
+                            &args) == 0 &&
+              strcmp(args.p, "{\"city\": \"Rome\"}") == 0,
+          "arguments as a string: %s", args.p ? args.p : "(none)");
+    janas_buf_free(&name);
+    janas_buf_free(&args);
+    /* Gemma's bare values: JSON's numbers as numbers, the rest strings */
+    const char *g = "call:get_weather{a:inf,b:0x1A,c:.5,d:-1.5e3,e:nan,f:1.}";
+    CHECK(janas_tools_parse(JANAS_TOOLS_GEMMA, t, g, strlen(g), &name, &args) ==
+                  0 &&
+              strcmp(args.p, "{\"a\":\"inf\",\"b\":\"0x1A\",\"c\":\".5\","
+                             "\"d\":-1.5e3,\"e\":\"nan\",\"f\":\"1.\"}") == 0,
+          "gemma bare values: %s", args.p ? args.p : "(none)");
+    janas_buf_free(&name);
+    janas_buf_free(&args);
     janas_toolset_free(t);
 }
 
@@ -170,7 +230,7 @@ static int call_ok(enum janas_tool_dialect d, const char *body)
     struct janas_toolset *t = tools();
     struct janas_gbuild *b = janas_gbuild_new();
     struct janas_jsg *j = janas_jsg_new(b);
-    uint32_t r = janas_tools_rule(b, j, d, t, -1, 9);
+    uint32_t r = janas_tools_rule(b, j, d, t, -1, NULL, 0, 9);
     struct janas_grammar *g = janas_grammar_make(b);
     struct janas_gmatch *m = g ? janas_gmatch_new(g, r) : NULL;
     int ok = m && janas_gmatch_feed(m, body, strlen(body), -1) == 0 &&
@@ -250,10 +310,11 @@ static void test_mangled(void)
         for (int d = JANAS_TOOLS_JSON; d <= JANAS_TOOLS_XML_CODER; d++) {
             struct janas_buf s = {0};
             janas_tools_system(&s, d, t, "x", 1);
+            unplain(&s);
             janas_buf_free(&s);
             struct janas_gbuild *b = janas_gbuild_new();
             struct janas_jsg *j = janas_jsg_new(b);
-            janas_tools_rule(b, j, d, t, -1, 9);
+            janas_tools_rule(b, j, d, t, -1, NULL, 0, 9);
             struct janas_grammar *g = janas_grammar_make(b);
             janas_grammar_free(g);
             janas_jsg_free(j);
@@ -264,8 +325,66 @@ static void test_mangled(void)
     CHECK(parsed > 0, "mangled: none parsed");
 }
 
+/* DeepSeek-V4's DSML: the system text, a turn's calls as the encoding
+   writes them (encode_arguments_to_dsml), and back */
+static void test_dsml(void)
+{
+    struct janas_toolset *t = tools();
+    if (!t)
+        return;
+    struct janas_buf b = {0};
+    janas_tools_system(&b, JANAS_TOOLS_DSML, t, "Be brief.", 9);
+    unplain(&b);
+    CHECK(b.p &&
+              strncmp(b.p, "Be brief.\n\n## Tools\n\nYou have access", 36) == 0,
+          "dsml system start: %.60s", b.p);
+    CHECK(b.p && strstr(b.p, "### Available Tool Schemas\n\n{\"name\": "
+                             "\"get_weather\", \"description\": "),
+          "dsml schemas: %s", b.p);
+    CHECK(b.p && strstr(b.p, "\n{\"name\": \"ping\"}\n\nYou MUST strictly"),
+          "dsml schemas end");
+    janas_buf_free(&b);
+    struct janas_tool_call calls[] = {
+        {.name = "get_weather", .args = "{\"city\": \"Rome\", \"days\": 2}"},
+        {.name = "ping", .args = "{}"},
+    };
+    for (int i = 0; i < 2; i++) {
+        calls[i].name_n = strlen(calls[i].name);
+        calls[i].args_n = strlen(calls[i].args);
+    }
+    janas_tools_assistant(&b, JANAS_TOOLS_DSML, "Let me see.", 11, calls, 2);
+    unplain(&b);
+    static const char want[] =
+        "Let me see.\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke "
+        "name=\"get_weather\">\n<｜DSML｜parameter name=\"city\" "
+        "string=\"true\">Rome</｜DSML｜parameter>\n<｜DSML｜parameter "
+        "name=\"days\" string=\"false\">2</｜DSML｜parameter>\n</｜DSML｜"
+        "invoke>\n<｜DSML｜invoke name=\"ping\">\n\n</｜DSML｜invoke>\n</"
+        "｜DSML｜tool_calls>";
+    CHECK(b.p && strcmp(b.p, want) == 0, "dsml assistant: %s", b.p);
+    struct janas_buf name = {0}, args = {0};
+    const char *inv = b.p ? strstr(b.p, "<｜DSML｜invoke") : NULL;
+    CHECK(inv &&
+              janas_tools_parse(JANAS_TOOLS_DSML, t, inv, strlen(inv), &name,
+                                &args) == 0 &&
+              strcmp(name.p, "get_weather") == 0 &&
+              strcmp(args.p, "{\"city\": \"Rome\", \"days\": 2}") == 0,
+          "parse dsml: %s %s", name.p, args.p);
+    janas_buf_free(&name);
+    janas_buf_free(&args);
+    const char *bad = "<｜DSML｜invoke name=\"nope\">\n</｜DSML｜invoke>";
+    CHECK(janas_tools_parse(JANAS_TOOLS_DSML, t, bad, strlen(bad), &name,
+                            &args) != 0,
+          "parse dsml of an unknown function");
+    janas_buf_free(&name);
+    janas_buf_free(&args);
+    janas_buf_free(&b);
+    janas_toolset_free(t);
+}
+
 int main(void)
 {
+    test_dsml();
     test_dialects();
     test_system();
     test_assistant();
